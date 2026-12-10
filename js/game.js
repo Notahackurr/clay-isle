@@ -330,6 +330,14 @@ export class Game {
   spawnMudling(x, y, big = false, home = 'world') { const m = new Mudling(this, x, y, big, home, 14); this.enemies.push(m); return m; }
 
   // ================================================================ queries
+  // puzzle trials where roaming mudlings neither chase nor wander: {x, y, r} or null
+  calmZone(x, y, pad = 0) {
+    const e = this.trialByKey.echo;
+    const zones = [{ x: e.x, y: e.y + 1.5, r: 8.5 }];
+    for (const k of ['bolt', 'ring']) { const t = this.trialByKey[k]; if (t.state === 'active') zones.push({ x: t.x, y: t.y, r: C.SITES[k].r }); }
+    for (const z of zones) if (Math.hypot(x - z.x, y - z.y) < z.r + pad) return z;
+    return null;
+  }
   hittables() {
     const out = this.enemies.filter((e) => e.alive);
     const bt = this.trialByKey.bolt;

@@ -211,7 +211,7 @@ export class EchoTrial extends Trial {
   _newRound() {
     const n = [4, 6][this.round];
     this.seq = Array.from({ length: n }, () => (Math.random() * 4) | 0);
-    for (let i = 1; i < n; i++) if (this.seq[i] === this.seq[i - 1] && Math.random() < 0.6) this.seq[i] = (this.seq[i] + 1 + ((Math.random() * 3) | 0)) % 4;
+    for (let i = 1; i < n; i++) if (this.seq[i] === this.seq[i - 1]) this.seq[i] = (this.seq[i] + 1 + ((Math.random() * 3) | 0)) % 4;
     this.phase = 'show'; this.phT = -0.8; this.inputI = 0;
   }
   reset() { this.phase = 'show'; this._orb(1, 1, 1); }

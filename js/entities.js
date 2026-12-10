@@ -483,6 +483,9 @@ export class Mudling {
     let want = V();
     let aggro = p.alive && dist < M.sight * (this.home ? 1.4 : 1) && p.state !== 'cine';
     if (this.home === 'world' && this.pos.distanceTo(this.origin) > this.leash + 6) aggro = false;
+    // roaming mudlings leave the player alone inside the puzzle trials and keep out of them
+    const calm = this.home === 'world' ? g.calmZone(this.pos.x, this.pos.y, 3) : null;
+    if (this.home === 'world' && g.calmZone(p.pos.x, p.pos.y, 1.5)) aggro = false;
     const s = this.state;
     if (s === 'idle') {
       if (aggro) this.set('chase');
@@ -537,6 +540,10 @@ export class Mudling {
       const mv = this.vel.clone().add(this.knock).multiplyScalar(dt);
       let [nx, ny] = g.world.col.push(this.pos.x + mv.x, this.pos.y + mv.y, this.hitRadius * 0.8);
       [nx, ny] = g.applyEnemyBarriers(this, nx, ny);
+      if (calm) {   // keep out of the puzzle area
+        const dx = nx - calm.x, dy = ny - calm.y, d = Math.hypot(dx, dy) || 1e-3, R = calm.r + 3;
+        if (d < R) { nx = calm.x + dx / d * R; ny = calm.y + dy / d * R; }
+      }
       this.pos.x = nx; this.pos.y = ny;
     }
     this.knock.multiplyScalar(Math.exp(-dt * 7));

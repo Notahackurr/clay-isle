@@ -21,6 +21,7 @@ export class Controls {
     this.keys = new Set(); this.locked = false; this.mouseSens = 0.16; this.touchSens = 0.32;
     this.stick = { id: null, x0: 0, y0: 0, x: 0, y: 0 };
     this.look = { id: null, x: 0, y: 0 };
+    this.lookAcc = { x: 0, y: 0 }; this.lookIdle = 9;
     this.padPrev = {};
     this.aimToggle = false;
     this._keyboard(); this._mouse(); this._touch();
@@ -85,11 +86,21 @@ export class Controls {
     }, { passive: false });
     const move = (e) => {
       const s = pt(e, this.stick.id);
-      if (s) { this.stick.x = s.clientX; this.stick.y = s.clientY; }
+      if (s) {
+        this.stick.x = s.clientX; this.stick.y = s.clientY;
+        // drag the base along once the thumb runs past the sprint ring, so easing back off is quick
+        const ddx = s.clientX - this.stick.x0, ddy = s.clientY - this.stick.y0, dd = Math.hypot(ddx, ddy), MAXD = 70 * 1.45;
+        if (dd > MAXD) {
+          this.stick.x0 += ddx * (1 - MAXD / dd); this.stick.y0 += ddy * (1 - MAXD / dd);
+          this.base.style.left = this.stick.x0 + 'px'; this.base.style.top = this.stick.y0 + 'px';
+        }
+      }
       const l = pt(e, this.look.id);
       if (l) {
         const dx = l.clientX - this.look.x, dy = l.clientY - this.look.y;
-        this.inp.look_dx += dx * this.touchSens; this.inp.look_dy += dy * this.touchSens;
+        // gentle acceleration: fine aim on small drags, quick turns on big swipes
+        const acc = 1 + Math.min(1.2, Math.hypot(dx, dy) / 40);
+        this.lookAcc.x += dx * this.touchSens * acc; this.lookAcc.y += dy * this.touchSens * acc * 0.75;
         this.look.moved += Math.abs(dx) + Math.abs(dy);
         this.look.x = l.clientX; this.look.y = l.clientY;
       }
@@ -128,16 +139,23 @@ export class Controls {
     let my = (K.has('KeyW') || K.has('ArrowUp') ? 1 : 0) - (K.has('KeyS') || K.has('ArrowDown') ? 1 : 0);
     let touchSprint = false;
     if (this.stick.id !== null) {
-      const R = 60;
+      const R = 70;
       let dx = this.stick.x - this.stick.x0, dy = this.stick.y - this.stick.y0;
       const d = Math.hypot(dx, dy);
       if (d > R) { dx *= R / d; dy *= R / d; }
       this.knob.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
       const k = Math.min(1, d / R);
-      const dead = 0.12, kk = k < dead ? 0 : (k - dead) / (1 - dead);
-      if (d > 1) { mx = dx / Math.max(d, 1) * kk * (d > R ? 1 : 1); my = -dy / Math.max(d, 1) * kk; }
-      touchSprint = d > R * 1.25;
+      const dead = 0.08, kk = k < dead ? 0 : Math.pow((k - dead) / (1 - dead), 0.8);
+      const sd = Math.hypot(this.stick.x - this.stick.x0, this.stick.y - this.stick.y0);
+      if (d > 1) { mx = dx / d * kk; my = -dy / d * kk; }
+      touchSprint = sd > R * 1.3;
     }
+    // touch look: ease the accumulated drag in over a couple of frames (no stutter on 120 Hz screens)
+    const lk = 1 - Math.exp(-dt * 30);
+    const lx = this.lookAcc.x * lk, ly = this.lookAcc.y * lk;
+    this.lookAcc.x -= lx; this.lookAcc.y -= ly;
+    I.look_dx += lx; I.look_dy += ly;
+    this.lookIdle = (this.look.id !== null || Math.abs(lx) + Math.abs(ly) > 0.01) ? 0 : this.lookIdle + dt;
     // gamepad
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
     const gp = [...pads].find((p) => p && p.connected);
@@ -146,6 +164,7 @@ export class Controls {
       const ax = (i) => (Math.abs(gp.axes[i] || 0) > 0.15 ? gp.axes[i] : 0);
       if (Math.abs(ax(0)) + Math.abs(ax(1)) > 0) { mx = ax(0); my = -ax(1); }
       I.look_dx += ax(2) * 220 * dt; I.look_dy += ax(3) * 160 * dt;
+      if (Math.abs(ax(2)) + Math.abs(ax(3)) > 0) this.lookIdle = 0;
       const map = { 0: 'jump', 1: 'roll', 2: 'attack', 3: 'shoot', 4: 'lock', 5: 'interact', 6: 'aim', 7: 'attack', 9: 'pause', 10: 'sprint', 11: 'lock' };
       for (const [i, a] of Object.entries(map)) {
         const v = gp.buttons[i] && (gp.buttons[i].pressed || gp.buttons[i].value > 0.4);
@@ -259,7 +278,7 @@ export class HUD {
       if (this.hpShown != null && hp < this.hpShown) this.pulse = 1;
       this.hpShown = hp;
       let h = '';
-      for (let i = 0; i < C.PLAYER.max_hp / 2; i++) { const v = clamp(hp - i * 2, 0, 2); h += `<i class="heart h${v}"></i>`; }
+      for (let i = 0; i < C.PLAYER.max_hp / 2; i++) { const v = Math.ceil(clamp(hp - i * 2, 0, 2)); h += `<i class="heart h${v}"></i>`; }
       this.hearts.innerHTML = h;
     }
     this.pulse = Math.max(0, this.pulse - dt * 3);

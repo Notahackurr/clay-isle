@@ -40,7 +40,6 @@ export class Player {
     this.shootTarget = null; this.pendingShot = false;
     this._attachWeapons();
     this.holder.position.copy(this.pos);
-    game.hold(this.holder);
   }
 
   _bone(n) { return this.rig.scene.getObjectByName(n); }
@@ -280,6 +279,7 @@ export class Player {
   takeDamage(n, src = null, knock = 7) {
     if (this.state === 'dead' || this.state === 'cine' || this.inv > 0 || this.god) return false;
     if (this.state === 'roll' && P.roll_iframes[0] <= this.stT && this.stT <= P.roll_iframes[1]) return false;
+    n *= C.ENEMY_DMG;
     this.hp -= n; this.inv = P.inv_time;
     let d = V();
     if (src) { d = V(this.pos.x - src.x, this.pos.y - src.y, 0); if (d.length() > 1e-3) d.normalize(); }
@@ -427,7 +427,7 @@ export class Mudling {
     this.alive = true; this.dying = 0; this.hitRadius = 0.55 * this.scale; this.meleeOk = true; this.spawnT = 0.5;
     this.root.position.copy(this.pos); this.root.rotation.z = this.h * RAD;
     this._cs = '';
-    game.hold(this.root);
+
   }
   hitCenter() { return V(this.pos.x, this.pos.y, this.pos.z + this.zOff + 0.5 * this.scale); }
   lockPoint() { return this.hitCenter(); }
@@ -596,7 +596,7 @@ export class Golem {
     const rig = game.assets.actor('golem_rig', GANIMS, G.height * 0.95);
     this.rig = rig; this.holder = rig.holder;
     game.W.add(this.holder);
-    game.hold(this.holder);
+
     this.anim = new AnimController(rig, { locomotion: ['walk'], walkSpeed: 2.4, walkRate: 1.0 });
     this.chest = rig.scene.getObjectByName('mixamorigSpine1');
     this.handR = rig.scene.getObjectByName('mixamorigRightHand');

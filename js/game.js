@@ -47,6 +47,15 @@ class CameraRig {
       this.yaw += wrapDeg(want - this.yaw) * (1 - Math.exp(-dt * 5));
       this.pitch = damp(this.pitch, d.length() > 6 ? -12 : -18, 3, dt);
     }
+    // touch/gamepad: when the camera isn't being steered, swing it slowly behind the direction of travel
+    const ctl = g.controls;
+    if (!tgt && !aiming && ctl && (g.touch || ctl.padPrev && Object.keys(ctl.padPrev).length) && ctl.lookIdle > 0.8 && p.state === 'move') {
+      const sp = Math.hypot(p.vel.x, p.vel.y);
+      if (sp > 1.5) {
+        const want = Math.atan2(-p.vel.x, p.vel.y) / RAD, diff = wrapDeg(want - this.yaw);
+        if (Math.abs(diff) < 135) this.yaw += diff * (1 - Math.exp(-dt * 0.9 * Math.min(1, sp / 6)));
+      }
+    }
     const boss = g.boss && g.boss.active;
     let dist = lerp(3.9, 2.2, this.aimK);
     if (boss) dist = lerp(dist, 6.8, 1 - this.aimK);

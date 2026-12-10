@@ -32,10 +32,11 @@ export const C = {
     stamina: 100, stamina_regen: 34, sprint_cost: 16, max_hp: 12, inv_time: 1.0,
     slash_dmg: 2, spin_dmg: 3, bolt_dmg: 2, shoot_cd: 0.42,
   },
-  MUDLING: { hp: 3, big_hp: 8, speed: 3.3, lunge: 9, sight: 16, dmg: 1, big_dmg: 2, height: 1.0 },
-  GOLEM: { hp: 110, height: 7.2, core_time: 2.8, core_mult: 3 },
+  MUDLING: { hp: 2.25, big_hp: 6, speed: 2.5, lunge: 9, sight: 16, dmg: 1, big_dmg: 2, height: 1.0 },
+  GOLEM: { hp: 82.5, height: 7.2, core_time: 2.8, core_mult: 3 },
   DAY_LENGTH: 420, START_TIME: 0.30,
-  CHAR_FPS: 12, ENV_FPS: 18,
+  CHAR_FPS: 24, ENV_FPS: 18,
+  ENEMY_DMG: 0.75,   // enemies hit 25% softer
 };
 
 export const TAU = Math.PI * 2;

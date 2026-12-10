@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Clay Isle: Relic Run</title>
+<meta name="claude:search" content="Clay Isle Relic Run: a claymation action-adventure game in the browser. Play Antler-1, a clay tactical deer, with sword and crossbow on touch, keyboard and mouse, or gamepad.">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<style>
+@font-face { font-family: Fredoka; src: url(data/Fredoka-600.ttf); font-weight: 600; }
+@font-face { font-family: Fredoka; src: url(data/Fredoka-700.ttf); font-weight: 700; }
+:root { --ink: #1a0f1e; --cream: #fff4dc; --gold: #ffcc5a; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #000; touch-action: none; overscroll-behavior: none; }
+body { font-family: Fredoka, ui-rounded, system-ui, sans-serif; font-weight: 600; color: var(--cream); }
+#c { position: fixed; inset: 0; display: block; }
+.txt { text-shadow: 0 2px 0 var(--ink), 0 -2px 0 var(--ink), 2px 0 0 var(--ink), -2px 0 0 var(--ink), 2px 2px 0 var(--ink), -2px 2px 0 var(--ink), 2px -2px 0 var(--ink), -2px -2px 0 var(--ink); }
+
+/* loading */
+#load { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; background: radial-gradient(circle at 50% 40%, #3b2346, #120a16); z-index: 50; transition: opacity .6s; }
+#load h1 { margin: 0; font-size: clamp(40px, 8vw, 84px); font-weight: 700; color: var(--gold); }
+#load .bar { width: min(420px, 70vw); height: 16px; border-radius: 10px; background: #2a1a30; border: 3px solid var(--ink); overflow: hidden; }
+#load .bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #ff9a4a, #ffd36a); border-radius: 8px; transition: width .2s; }
+#load p { margin: 0; opacity: .75; font-size: 16px; }
+#load .err { color: #ff8a8a; max-width: 80vw; text-align: center; }
+
+/* HUD */
+#hud { position: fixed; inset: 0; pointer-events: none; z-index: 10; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+#hud > * { position: absolute; }
+body:not(.playing) .play-only { display: none !important; }
+#tl { left: calc(18px + env(safe-area-inset-left)); top: calc(14px + env(safe-area-inset-top)); }
+#hearts { display: flex; gap: 4px; transform-origin: left center; }
+.heart { width: 34px; height: 32px; background-size: contain; background-repeat: no-repeat; display: inline-block; }
+.heart.h2 { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 34 32'%3E%3Cpath d='M17 30 3 16C-1 11 2 3 9 3c4 0 6 3 8 5 2-2 4-5 8-5 7 0 10 8 6 13Z' fill='%23e22e4a' stroke='%231a0f1e' stroke-width='3'/%3E%3Cellipse cx='10' cy='10' rx='3' ry='2.4' fill='%23ff96a0'/%3E%3C/svg%3E"); }
+.heart.h1 { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 34 32'%3E%3Cpath d='M17 30 3 16C-1 11 2 3 9 3c4 0 6 3 8 5 2-2 4-5 8-5 7 0 10 8 6 13Z' fill='%23462838' stroke='%231a0f1e' stroke-width='3'/%3E%3Cpath d='M17 29 3 16C-1 11 2 3 9 3c4 0 6 3 8 5Z' fill='%23e22e4a'/%3E%3C/svg%3E"); }
+.heart.h0 { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 34 32'%3E%3Cpath d='M17 30 3 16C-1 11 2 3 9 3c4 0 6 3 8 5 2-2 4-5 8-5 7 0 10 8 6 13Z' fill='%23462838' stroke='%231a0f1e' stroke-width='3'/%3E%3C/svg%3E"); }
+#hearts.low .heart:last-of-type.h1, #hearts.low .h2:last-of-type { animation: beat .6s infinite; }
+@keyframes beat { 50% { transform: scale(1.15); } }
+#stam { margin-top: 8px; width: 210px; height: 12px; border-radius: 8px; background: #2a1a30; border: 3px solid var(--ink); overflow: hidden; transition: opacity .4s; }
+#stam-fill { height: 100%; background: #5af08c; border-radius: 6px; }
+#stam.tired #stam-fill { background: #f2594c; }
+#relics { margin-top: 10px; display: flex; gap: 6px; }
+.relic { width: 40px; height: 40px; opacity: .28; filter: grayscale(1) brightness(.7); transition: all .3s; }
+.relic.got { opacity: 1; filter: drop-shadow(0 0 6px rgba(255,210,120,.8)); }
+.relic.pop { animation: pop .9s; }
+@keyframes pop { 30% { transform: scale(1.8) rotate(-10deg); } }
+#objective { left: 50%; top: calc(14px + env(safe-area-inset-top)); transform: translateX(-50%); font-size: 18px; white-space: nowrap; max-width: 52vw; overflow: hidden; text-overflow: ellipsis; text-align: center; }
+#clock { right: calc(196px + env(safe-area-inset-right)); top: calc(18px + env(safe-area-inset-top)); font-size: 15px; opacity: .8; }
+#timer { left: 50%; top: calc(46px + env(safe-area-inset-top)); transform: translateX(-50%); font-size: 40px; font-weight: 700; color: var(--gold); }
+#timer.hurry { color: #ff6b5a; }
+#minimap { right: calc(14px + env(safe-area-inset-right)); top: calc(12px + env(safe-area-inset-top)); width: 170px; height: 170px; border-radius: 50%; border: 4px solid var(--ink); background: rgba(10,40,60,.5); }
+#banner { left: 50%; top: 24%; transform: translateX(-50%); text-align: center; opacity: 0; width: 90vw; }
+#b-title { font-size: clamp(30px, 4.6vw, 54px); font-weight: 700; color: var(--gold); }
+#b-sub { font-size: clamp(16px, 2vw, 22px); margin-top: 6px; }
+#banner.small #b-title { display: none; }
+#banner.small { top: 64%; }
+#boss { left: 50%; bottom: calc(118px + env(safe-area-inset-bottom)); transform: translateX(-50%); width: min(560px, 60vw); display: none; text-align: center; }
+#boss .name { font-size: 18px; margin-bottom: 4px; }
+#boss .bar { height: 16px; border-radius: 8px; background: #2a1a30; border: 3px solid var(--ink); overflow: hidden; }
+#boss-fill { height: 100%; background: linear-gradient(90deg, #e2452e, #ff9a4a); }
+#boss.core #boss-fill { background: linear-gradient(90deg, #ffb040, #fff0a0); }
+#prompt { left: 50%; bottom: 22%; transform: translateX(-50%); font-size: 22px; display: none; }
+#cross { left: 50%; top: 50%; width: 26px; height: 26px; margin: -13px 0 0 -13px; border: 3px solid var(--cream); border-radius: 50%; box-shadow: 0 0 0 2px var(--ink); opacity: 0; }
+#cross::after { content: ''; position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px; background: var(--cream); border-radius: 50%; }
+#reticle { width: 44px; height: 44px; margin: -22px 0 0 -22px; border: 3px dashed #ffd36a; border-radius: 50%; display: none; animation: spin 3s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+#hurtvig { inset: 0; position: fixed; background: radial-gradient(ellipse at center, transparent 50%, rgba(200,20,40,.55) 100%); opacity: 0; }
+#debug { left: 16px; bottom: 16px; white-space: pre; font: 13px ui-monospace, monospace; background: rgba(0,0,0,.6); padding: 8px; border-radius: 6px; display: none; }
+body.cine #hud > :not(#banner):not(#hurtvig) { opacity: 0; }
+
+/* screens */
+#screen { position: fixed; inset: 0; z-index: 30; display: none; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 30px; background: radial-gradient(ellipse at center, rgba(20,8,26,.35), rgba(20,8,26,.75)); cursor: pointer; }
+#s-title { font-size: clamp(54px, 10vw, 120px); font-weight: 700; color: var(--gold); line-height: .95; }
+#s-sub { font-size: clamp(22px, 3vw, 36px); letter-spacing: .2em; margin-top: 4px; }
+#screen.pause #s-sub, #screen.win #s-sub { letter-spacing: 0; }
+#s-body { white-space: pre-line; max-width: 900px; margin-top: 26px; font-size: clamp(14px, 1.7vw, 19px); line-height: 1.5; opacity: .92; }
+#s-hint { margin-top: 30px; font-size: 22px; animation: blink 1.6s infinite; }
+@keyframes blink { 50% { opacity: .45; } }
+
+/* touch controls */
+#touch { position: fixed; inset: 0; z-index: 20; display: none; }
+body.touch.playing #touch { display: block; }
+#zone-left { position: absolute; left: 0; top: 0; bottom: 0; width: 45%; }
+#zone-right { position: absolute; right: 0; top: 0; bottom: 0; width: 55%; }
+#stick-base { position: absolute; width: 140px; height: 140px; margin: -70px 0 0 -70px; border-radius: 50%; background: rgba(255,244,220,.12); border: 3px solid rgba(255,244,220,.45); display: none; pointer-events: none; }
+#stick-knob { position: absolute; left: 50%; top: 50%; width: 64px; height: 64px; border-radius: 50%; background: rgba(255,244,220,.55); border: 3px solid var(--ink); transform: translate(-50%,-50%); }
+.hint-l { position: absolute; left: calc(40px + env(safe-area-inset-left)); bottom: calc(40px + env(safe-area-inset-bottom)); width: 120px; height: 120px; border-radius: 50%; border: 3px dashed rgba(255,244,220,.25); pointer-events: none; }
+.btn { position: absolute; border-radius: 50%; background: rgba(40,22,48,.55); border: 3px solid rgba(255,244,220,.7); color: var(--cream); display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 700; letter-spacing: .04em; text-shadow: 0 1px 0 var(--ink); }
+.btn.on { background: rgba(255,204,90,.55); transform: scale(.94); }
+.btn.lit { background: rgba(90,200,255,.55); border-color: #bff; }
+.R { right: calc(var(--x) + env(safe-area-inset-right)); bottom: calc(var(--y) + env(safe-area-inset-bottom)); width: var(--s); height: var(--s); }
+[data-btn=attack] { --x: 40px; --y: 46px; --s: 108px; font-size: 18px; }
+[data-btn=jump] { --x: 166px; --y: 30px; --s: 80px; }
+[data-btn=roll] { --x: 34px; --y: 170px; --s: 80px; }
+[data-btn=aim] { --x: 262px; --y: 40px; --s: 70px; }
+[data-btn=shoot] { --x: 140px; --y: 132px; --s: 68px; }
+[data-btn=lock] { --x: 46px; --y: 272px; --s: 64px; }
+[data-btn=sprint] { --x: 238px; --y: 128px; --s: 62px; font-size: 12px; }
+[data-btn=interact] { --x: 154px; --y: 230px; --s: 84px; display: none; background: rgba(255,204,90,.7); color: var(--ink); text-shadow: none; animation: blink 1.2s infinite; }
+[data-btn=interact].show { display: flex; }
+[data-btn=interact]::after { content: attr(data-label); }
+[data-btn=pause] { left: calc(16px + env(safe-area-inset-left)); bottom: calc(16px + env(safe-area-inset-bottom)); top: auto; width: 54px; height: 54px; font-size: 20px; }
+body.touch #debug { display: none !important; }
+</style>
+<script type="importmap">{ "imports": { "three": "./js/three.module.js" } }</script>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="load"><h1 class="txt">Clay Isle</h1><div class="bar"><i id="load-bar"></i></div><p id="load-msg">Shaping the clay…</p></div>
+
+<div id="hud">
+  <div id="tl" class="play-only"><div id="hearts"></div><div id="stam"><div id="stam-fill"></div></div><div id="relics"></div></div>
+  <div id="objective" class="txt play-only"></div>
+  <div id="clock" class="txt play-only"></div>
+  <canvas id="minimap" class="play-only" width="256" height="256"></canvas>
+  <div id="timer" class="txt play-only"></div>
+  <div id="banner" class="txt"><div id="b-title"></div><div id="b-sub"></div></div>
+  <div id="boss" class="play-only"><div class="name txt">Grumbleback, the Kiln Golem</div><div class="bar"><div id="boss-fill"></div></div></div>
+  <div id="prompt" class="txt play-only"></div>
+  <div id="cross" class="play-only"></div>
+  <div id="reticle"></div>
+  <div id="hurtvig"></div>
+  <div id="debug"></div>
+</div>
+
+<div id="touch">
+  <div id="zone-left"><div class="hint-l"></div></div>
+  <div id="zone-right"></div>
+  <div id="stick-base"><div id="stick-knob"></div></div>
+  <div class="btn R" data-btn="attack">SLASH</div>
+  <div class="btn R" data-btn="jump">JUMP</div>
+  <div class="btn R" data-btn="roll">ROLL</div>
+  <div class="btn R" data-btn="aim">AIM</div>
+  <div class="btn R" data-btn="shoot">SHOT</div>
+  <div class="btn R" data-btn="lock">LOCK</div>
+  <div class="btn R" data-btn="sprint">SPRINT</div>
+  <div class="btn R" data-btn="interact" data-label="GO"></div>
+  <div class="btn" data-btn="pause">II</div>
+</div>
+
+<div id="screen"><div id="s-title" class="txt"></div><div id="s-sub" class="txt"></div><div id="s-body" class="txt"></div><div id="s-hint" class="txt"></div></div>
+
+<script type="module">
+import { Game } from './js/game.js';
+const bar = document.getElementById('load-bar'), msg = document.getElementById('load-msg');
+const words = { island: 'Shaping the clay…', models: 'Waking the puppets…', building: 'Planting the forest…', 'warming up': 'Firing the kiln…', ready: 'Ready' };
+const opts = Object.fromEntries(new URLSearchParams(location.search));
+if (opts.time) opts.time = parseFloat(opts.time);
+const game = new Game(opts);
+window.game = game;
+try {
+  const gl = document.createElement('canvas').getContext('webgl2');
+  if (!gl) throw new Error('This game needs WebGL 2.');
+  await game.boot((k, w) => { bar.style.width = (k * 100).toFixed(0) + '%'; msg.textContent = words[w] || w; });
+  const L = document.getElementById('load'); L.style.opacity = 0; setTimeout(() => L.remove(), 700);
+} catch (e) {
+  console.error(e);
+  msg.className = 'err'; msg.textContent = 'Could not start: ' + (e && e.message ? e.message : e);
+}
+</script>
+</body>
+</html>

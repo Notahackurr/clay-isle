@@ -1,0 +1,506 @@
+// Clay Isle: Relic Run (web) - boot, main loop, modes, relic flow, camera rig and shared queries.
+import * as THREE from 'three';
+import { C, CLOCK, clamp, damp, lerp, wrapDeg, height, setGrid, rand } from './core.js';
+import { patchChunks, setWeaveTexture, Post, Atmosphere } from './look.js';
+import { Assets, fetchB64 } from './assets.js';
+import { World } from './world.js';
+import { FX, clayMaterial } from './fx.js';
+import { Player, Mudling, Golem, Combat } from './entities.js';
+import { Relic, BoltTrial, GustTrial, EchoTrial, MobPit, Summit, Extraction } from './trials.js';
+import { Controls, Audio, HUD, Input } from './ui.js';
+
+const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
+const RAD = Math.PI / 180;
+
+// ================================================================ camera
+class CameraRig {
+  constructor(game) {
+    this.g = game; this.cam = game.camera;
+    this.yaw = 180; this.pitch = -10; this.dist = 3.9;
+    this.pos = V(0, 0, 20); this.look = V(); this.fov = 56;
+    this.trauma = 0; this.cine = null; this.aimK = 0; this.lockK = 0; this.t = 0;
+  }
+  shake(a) { this.trauma = Math.min(1, this.trauma + a); }
+  forward() { const r = this.yaw * RAD; return V(-Math.sin(r), Math.cos(r), 0); }
+  right() { const r = this.yaw * RAD; return V(Math.cos(r), Math.sin(r), 0); }
+  aimDir() { const d = this.cam.getWorldDirection(V()); return V(d.x, -d.z, d.y); }
+  camPos() { return V(this.cam.position.x, -this.cam.position.z, this.cam.position.y); }
+  _lerp(a, b, rate, dt) { return a.clone().lerp(b, 1 - Math.exp(-rate * dt)); }
+  update(dt, inp) {
+    this.t += dt;
+    const g = this.g, p = g.player;
+    if (this.cine) {
+      const c = this.cine, rate = c.rate ?? 3;
+      this.pos = this._lerp(this.pos, c.pos, rate, dt);
+      this.look = this._lerp(this.look, c.look, rate * 1.4, dt);
+      this.fov = damp(this.fov, c.fov ?? 55, 3, dt);
+      this._apply(dt); return;
+    }
+    const aiming = p.aiming, sens = aiming ? 0.55 : 1;
+    this.yaw -= inp.look_dx * sens;
+    this.pitch = clamp(this.pitch - inp.look_dy * sens, -62, 32);
+    this.aimK = damp(this.aimK, aiming ? 1 : 0, 10, dt);
+    const tgt = p.lockTarget;
+    this.lockK = damp(this.lockK, tgt ? 1 : 0, 6, dt);
+    if (tgt && !aiming) {
+      const d = tgt.lockPoint().sub(p.pos), want = Math.atan2(-d.x, d.y) / RAD;
+      this.yaw += wrapDeg(want - this.yaw) * (1 - Math.exp(-dt * 5));
+      this.pitch = damp(this.pitch, d.length() > 6 ? -12 : -18, 3, dt);
+    }
+    const boss = g.boss && g.boss.active;
+    let dist = lerp(3.9, 2.2, this.aimK);
+    if (boss) dist = lerp(dist, 6.8, 1 - this.aimK);
+    else if (tgt) dist += 0.9 * this.lockK;
+    dist += p.sprintK * 0.5;
+    this.dist = damp(this.dist, dist, 4, dt);
+    const pivot = V(p.pos.x, p.pos.y, p.pos.z + lerp(1.62, 1.68, this.aimK)).addScaledVector(this.right(), lerp(0.42, 0.62, this.aimK));
+    const pr = this.pitch * RAD, yr = this.yaw * RAD;
+    const back = V(Math.sin(yr) * Math.cos(pr), -Math.cos(yr) * Math.cos(pr), -Math.sin(pr));
+    const want = pivot.clone().addScaledVector(back, this.dist);
+    for (const k of [1, 0.75, 0.5]) {
+      const q = pivot.clone().addScaledVector(back, this.dist * k), gh = height(q.x, q.y);
+      if (q.z < gh + 0.45) want.z += (gh + 0.45 - q.z) * k;
+    }
+    let look = pivot.clone();
+    if (tgt && !(this.aimK > 0.5)) look = pivot.clone().add(tgt.lockPoint().sub(pivot).multiplyScalar(0.35 * this.lockK));
+    if (aiming) look = pivot.clone().add(V(-Math.sin(yr) * Math.cos(pr), Math.cos(yr) * Math.cos(pr), Math.sin(pr)).multiplyScalar(30));
+    this.pos = this._lerp(this.pos, want, aiming ? 14 : 9, dt);
+    this.look = this._lerp(this.look, look, 16, dt);
+    this.fov = damp(this.fov, lerp(56, 42, this.aimK) + p.sprintK * 5, 6, dt);
+    this._apply(dt);
+  }
+  _apply(dt) {
+    const c = this.cam;
+    c.position.set(this.pos.x, this.pos.z, -this.pos.y);
+    c.lookAt(this.look.x, this.look.z, -this.look.y);
+    if (this.trauma > 0) {
+      const s = this.trauma ** 2, t = this.t * 37;
+      c.rotateY(s * 2.4 * Math.sin(t * 1.3) * RAD); c.rotateX(s * 2.0 * Math.sin(t * 1.7 + 1) * RAD); c.rotateZ(s * 2.5 * Math.sin(t * 2.1 + 2) * RAD);
+      c.translateX(Math.sin(t * 2.3) * s * 0.12); c.translateY(Math.sin(t * 1.9) * s * 0.1);
+      this.trauma = Math.max(0, this.trauma - dt * 1.4);
+    }
+    if (Math.abs(c.fov - this.fov) > 0.01) { c.fov = this.fov; c.updateProjectionMatrix(); }
+  }
+}
+
+// ================================================================ game
+export class Game {
+  constructor(opts = {}) {
+    this.opts = opts;
+    this.touch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 1;
+    this.lowGfx = !!opts.low;
+    document.body.classList.toggle('touch', this.touch);
+  }
+
+  async boot(progress) {
+    patchChunks();
+    const canvas = document.getElementById('c');
+    const r = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false });
+    r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFSoftShadowMap;
+    r.toneMapping = THREE.NoToneMapping;
+    this.maxPR = Math.min(window.devicePixelRatio || 1, this.touch ? 1.5 : 1.25);
+    this.pr = Math.min(this.maxPR, this.touch ? 1.25 : 1.0);
+    this.scene = new THREE.Scene();
+    this.W = new THREE.Group(); this.W.rotation.x = -Math.PI / 2; this.scene.add(this.W); this.scene.updateMatrixWorld(true);
+    this.camera = new THREE.PerspectiveCamera(56, innerWidth / innerHeight, 0.15, 1200);
+    this.scene.add(this.camera);
+    this.post = new Post(r);
+    // ---------------- data
+    progress(0.02, 'island');
+    const tl = new THREE.TextureLoader();
+    const loadTex = (u, srgb) => tl.loadAsync(u).then((t) => { t.wrapS = t.wrapT = THREE.RepeatWrapping; if (srgb) t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t; });
+    const loadImg = (u) => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = u; });
+    const [data, geo, hbuf, tcol, weave, alb, nrm, mm] = await Promise.all([
+      fetch('data/world.json').then((x) => x.json()), fetchB64('data/geo.b64.txt'), fetchB64('data/height.b64.txt'),
+      loadImg('data/terrain_col.png'), loadTex('data/weave.png', false), loadTex('data/clay_alb.png', true), loadTex('data/clay_nrm.png', false), loadImg('data/minimap.png'),
+    ]);
+    setGrid(data.grid, new Float32Array(hbuf));
+    setWeaveTexture(weave);
+    const cv = document.createElement('canvas'); cv.width = tcol.width; cv.height = tcol.height;
+    const cx = cv.getContext('2d'); cx.drawImage(tcol, 0, 0);
+    const tcolPx = cx.getImageData(0, 0, cv.width, cv.height).data;
+    progress(0.12, 'models');
+    this.assets = new Assets(r, (k) => progress(0.12 + 0.68 * k, 'models'));
+    const models = ['bush', 'cliff', 'crossbow', 'deer', 'deer_hit', 'deer_idle', 'deer_jump', 'deer_roll', 'deer_run', 'deer_shoot', 'deer_slash', 'deer_walk',
+      'golem_rig', 'golem_slam', 'golem_swing', 'golem_walk', 'gust_ring', 'mudling', 'palisade', 'pedestal', 'plate', 'pod', 'reindeer',
+      'relic_bell', 'relic_crown', 'relic_feather', 'relic_gear', 'relic_heart', 'rocks', 'seal', 'shipwreck', 'sword', 'target', 'totem', 'tree_autumn', 'tree_round',
+      ...['bush', 'rocks', 'tree_round', 'tree_autumn', 'cliff'].flatMap((n) => [n + '_mid', n + '_lo'])];
+    this.audio = new Audio();
+    await Promise.all([this.assets.loadAll(models), this.audio.preload()]);
+    progress(0.85, 'building');
+    await new Promise((res) => setTimeout(res, 0));
+    // ---------------- build
+    this.mode = 'boot'; this.clock = 0; this.enemies = []; this.relics = []; this.relicItems = []; this.hitstopT = 0; this.playTime = 0; this.kills = 0;
+    this.bossState = 'sealed'; this._vortexT = null; this._bossFail = false; this.held = new Map();
+    this._spawnFocus = V(C.SITES.spawn.x, C.SITES.spawn.y, 3);
+    this.player = null;
+    this.atmo = new Atmosphere(this);
+    if (this.opts.time != null) this.atmo.time = this.opts.time;
+    this.coreLight = new THREE.PointLight(0xff8040, 0, 0, 2); this.W.add(this.coreLight);
+    this.vortexLight = new THREE.PointLight(0xb090ff, 0, 0, 2); this.W.add(this.vortexLight);
+    this.boulderMat = clayMaterial([0.55, 0.32, 0.2], 0.95);
+    this.world = new World(this, data, { geo }, { terrainCol: tcolPx, clayAlb: alb, clayNrm: nrm });
+    this.fx = new FX(this);
+    this.combat = new Combat(this);
+    this.player = new Player(this);
+    this.camrig = new CameraRig(this);
+    this.controls = new Controls(this, canvas);
+    this.trials = [new BoltTrial(this), new GustTrial(this), new EchoTrial(this), new MobPit(this)];
+    this.trialByKey = Object.fromEntries(this.trials.map((t) => [t.key, t]));
+    this.summit = new Summit(this);
+    this.boss = new Golem(this);
+    this.extraction = new Extraction(this);
+    this._roamers();
+    this.hud = new HUD(this, mm);
+    this.player.weapons(false);
+    this._resize(); addEventListener('resize', () => this._resize());
+    document.addEventListener('visibilitychange', () => { if (document.hidden && this.mode === 'play') this.pause(true); });
+    document.getElementById('screen').addEventListener('click', () => this._screenTap());
+    document.getElementById('screen').addEventListener('touchend', (e) => { e.preventDefault(); this._screenTap(); });
+    progress(0.95, 'warming up');
+    // compile shaders up front so the first seconds don't hitch
+    this.atmo.update(0); this.camrig.cine = { pos: V(0, 80, 25), look: V(0, 8, 6), fov: 55, rate: 50 }; this.camrig.update(0.016, new Input()); this.camrig.cine = null;
+    r.compile(this.scene, this.camera);
+    this.post.render(this.scene, this.camera);
+    progress(1, 'ready');
+    this.title();
+    this._last = performance.now(); this._ft = []; this.frames = 0;
+    r.setAnimationLoop(() => this._loop());
+  }
+
+  _resize() {
+    const w = innerWidth, h = innerHeight;
+    this.renderer.setPixelRatio(this.pr);
+    this.renderer.setSize(w, h, false);
+    this.renderer.domElement.style.width = w + 'px'; this.renderer.domElement.style.height = h + 'px';
+    this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
+    this.post.resize(Math.round(w * this.pr), Math.round(h * this.pr));
+  }
+
+  userGesture() {
+    this.audio.unlock();
+    if (this.mode === 'title') this.start();
+  }
+  _screenTap() {
+    this.audio.unlock();
+    if (this.mode === 'title') this.start();
+    else if (this.mode === 'pause') this.pause(false);
+    else if (this.mode === 'win') location.reload();
+  }
+
+  // ================================================================ modes
+  title() {
+    this.mode = 'title';
+    const body = this.touch
+      ? 'Recover five relics from the trials, the Mudling Pit and the Kiln Golem, then hold the summit for extraction.\n\nLeft thumb: move (push to the edge to sprint)  ·  Right thumb: drag to look, tap to slash\nSLASH again to combo  ·  JUMP  ·  ROLL  ·  AIM toggles the crossbow, then SLASH fires  ·  SHOT quick-fires  ·  LOCK targets'
+      : 'Recover five relics from the trials, the Mudling Pit and the Kiln Golem, then hold the summit for extraction.\n\nWASD move  ·  Mouse look  ·  Space jump  ·  Shift sprint  ·  Ctrl roll\nLeft click slash (again to combo)  ·  Right click aim, left click fire  ·  R quick shot\nQ / Tab lock on  ·  E interact  ·  Esc pause  ·  Gamepad supported';
+    this.hud.showScreen('title', 'Clay Isle', 'RELIC RUN', body, this.touch ? 'Tap to begin' : 'Click or press Enter to begin');
+  }
+  start() {
+    this.hud.hideScreen();
+    this.mode = 'play';
+    const p = this.player, s = C.SITES.spawn;
+    p.teleport(s.x, s.y - 2, 180);
+    this.camrig.yaw = 180; this.camrig.pos = V(p.pos.x, p.pos.y + 8, p.pos.z + 4);
+    this.audio.play('ok', 0.7);
+    this.banner('Shipwreck Beach', 'Antler-1 is down. Find the five relics. The trails lead to the trials.', 4);
+    if (this.touch) { const el = document.documentElement; (el.requestFullscreen || el.webkitRequestFullscreen)?.call(el)?.catch?.(() => {}); }
+  }
+  pause(on) {
+    if (on && this.mode === 'play') {
+      this.mode = 'pause'; this.controls.capture(false);
+      this.hud.showScreen('pause', 'Paused', `${this.relics.length} / 5 relics  ·  ${this._fmt(this.playTime)}`,
+        this.touch ? 'Left thumb move · right thumb look/slash · buttons on the right' : 'WASD move · mouse look · Space jump · Shift sprint · Ctrl roll\nLeft click slash · Right click aim · R quick shot · Q lock · E interact',
+        this.touch ? 'Tap to resume' : 'Click or Esc to resume');
+    } else if (!on && this.mode === 'pause') {
+      this.mode = 'play'; this.hud.hideScreen();
+      if (!this.touch) this.renderer.domElement.requestPointerLock?.();
+    }
+  }
+  win() {
+    this.mode = 'win'; this.controls.capture(false); this.audio.play('chime', 1);
+    this.hud.showScreen('win', 'Extracted!', 'Antler-1 rides the vortex home with all five relics.',
+      `Time  ${this._fmt(this.playTime)}\nFalls  ${this.player.deaths}\nMudlings squashed  ${this.kills}`, 'Thanks for playing  ·  tap to play again');
+  }
+  _fmt(t) { return `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`; }
+
+  // ================================================================ loop
+  _loop() {
+    const now = performance.now();
+    let dt = (now - this._last) / 1000; this._last = now;
+    this._adapt(dt);
+    dt = clamp(dt, 0, 1 / 20);
+    this.frames++;
+    CLOCK.begin(dt);
+    const inp = this.controls.poll(dt);
+    if (this.mode === 'title') { if (inp.pressed.has('start') || inp.pressed.has('jump') || inp.pressed.has('interact')) this.start(); }
+    else if ((this.mode === 'play' || this.mode === 'pause') && inp.pressed.has('pause')) this.pause(this.mode === 'play');
+    else if (this.mode === 'pause' && inp.pressed.has('start')) this.pause(false);
+    let gdt = dt;
+    if (this.hitstopT > 0) { this.hitstopT -= dt; gdt = dt * 0.08; }
+    if (this.mode === 'play' || this.mode === 'cine') {
+      this.clock += gdt; this.playTime += dt;
+      if (this.mode === 'play' && inp.pressed.has('interact')) this._interact();
+      this.player.update(gdt, inp);
+      if (this.player.state !== 'aim') this.controls.resetAimIfIdle?.();
+      this.enemies = this.enemies.filter((e) => e.update(gdt));
+      this.boss.update(gdt);
+      for (const t of this.trials) t.update(gdt);
+      this.summit.update(gdt);
+      this.relicItems = this.relicItems.filter((r) => r.update(gdt));
+      this.extraction.update(gdt);
+      if (this._vortexT != null) { this._vortexT -= gdt; if (this._vortexT <= 0) { this._vortexT = null; this.extraction.open(); } }
+      this._bossFlow();
+      this.combat.update(gdt);
+      this.camrig.update(dt, inp);
+    } else if (this.mode === 'title') {
+      this._titleCam(dt); this.summit.update(dt);
+    } else if (this.mode === 'win') {
+      this.extraction.update(dt); this.camrig.update(dt, inp);
+    }
+    this.world.update(gdt);
+    this.fx.update(gdt);
+    this.atmo.update(this.mode !== 'pause' ? dt : 0);
+    this.audio.update(dt, this._music(), this.atmo.nightK);
+    this.hud.update(dt);
+    inp.clearEdges();
+    this._holdEnd();
+    this.post.render(this.scene, this.camera);
+  }
+  _adapt(dt) {
+    // keep ~60 fps: trade render resolution for frame time
+    this._ft.push(dt);
+    if (this._ft.length < 90) return;
+    const avg = this._ft.reduce((a, b) => a + b, 0) / this._ft.length; this._ft = [];
+    let pr = this.pr;
+    if (avg > 1 / 50 && pr > 0.7) pr = Math.max(0.7, pr - 0.1);
+    else if (avg < 1 / 58 && pr < this.maxPR) pr = Math.min(this.maxPR, pr + 0.05);
+    if (pr !== this.pr) { this.pr = pr; this._resize(); }
+    this.fps = 1 / avg;
+  }
+  hold(o) { this.held.set(o, null); }
+  unhold(o) { this.held.delete(o); }
+  _holdEnd() {
+    for (const [o, snap] of this.held) {
+      if (CLOCK.charTick || !snap || !CLOCK.enabled) this.held.set(o, [o.position.clone(), o.quaternion.clone(), o.scale.clone()]);
+      else { o.position.copy(snap[0]); o.quaternion.copy(snap[1]); o.scale.copy(snap[2]); }
+    }
+  }
+  _titleCam(dt) {
+    const t = (this.clock += dt), a = t * 0.05 + 1.2;
+    this.camrig.cine = { pos: V(Math.cos(a) * 46, 34 + Math.sin(a) * 46, 22), look: V(0, 8, 6), fov: 55, rate: 50 };
+    this.camrig.update(dt, new Input()); this.camrig.cine = null;
+  }
+  _music() {
+    if (this.mode === 'win') return 'win';
+    if (this.bossState === 'fight' && this.boss.active) return 'boss';
+    return this.atmo.isNight ? 'night' : 'day';
+  }
+  focusPoint() { return this.player ? this.player.pos : this._spawnFocus; }
+  camPanda() { const c = this.camera.position; return V(c.x, -c.z, c.y); }
+  toIsland(w) { return this.W.worldToLocal(w); }
+  project(p) {
+    const v = V(p.x, p.z, -p.y).project(this.camera);
+    if (v.z > 1) return null;
+    return [(v.x * 0.5 + 0.5) * innerWidth, (0.5 - v.y * 0.5) * innerHeight];
+  }
+
+  // ================================================================ population
+  _roamers() {
+    let seed = 77;
+    const rr = (a, b) => { seed = (seed * 16807) % 2147483647; return a + (b - a) * seed / 2147483647; };
+    const spots = [[-14, 30], [18, 30], [-32, -4], [42, -2], [-6, 6], [-28, -24], [30, 12], [8, -22]];
+    spots.forEach(([x, y], i) => {
+      for (let k = 0; k < 2 + (i % 2); k++) {
+        const ox = rr(-3, 3), oy = rr(-3, 3);
+        if (height(x + ox, y + oy) < C.WATER_Z + 0.4) continue;
+        this.spawnMudling(x + ox, y + oy, k === 0 && (i === 2 || i === 5), 'world');
+      }
+    });
+  }
+  spawnMudling(x, y, big = false, home = 'world') { const m = new Mudling(this, x, y, big, home, 14); this.enemies.push(m); return m; }
+
+  // ================================================================ queries
+  hittables() {
+    const out = this.enemies.filter((e) => e.alive);
+    const bt = this.trialByKey.bolt;
+    if (bt.state === 'active') out.push(...bt.hittables());
+    if (this.boss.active && this.boss.alive) out.push(this.boss);
+    return out;
+  }
+  _pick(pos, fwd, maxd, maxAng, pref = 1) {
+    const f = V(fwd.x, fwd.y, 0);
+    if (f.length() < 1e-4) return null;
+    f.normalize();
+    let best = null, bs = 1e9;
+    for (const t of this.hittables()) {
+      const c = t.hitCenter(), d = V(c.x - pos.x, c.y - pos.y, 0), L = d.length();
+      if (L > maxd + (t.hitRadius ?? 0.5) || Math.abs(c.z - pos.z) > 6 + t.hitRadius) continue;
+      const ang = L < 1e-3 ? 0 : Math.acos(clamp(d.dot(f) / L, -1, 1)) / RAD;
+      if (ang > maxAng) continue;
+      const s = L + ang * 0.08 * pref;
+      if (s < bs) { bs = s; best = t; }
+    }
+    return best;
+  }
+  bestLockTarget(pos, fwd) { return this._pick(pos, fwd, 20, 75, 1.5); }
+  bestMeleeTarget(pos, d) { return this._pick(pos, d, 3.4, 80); }
+  bestShotTarget(pos, fwd) { return this._pick(pos, fwd, 40, 28, 3); }
+  raycastAim(cam, d, maxd = 60) {
+    d = d.clone().normalize();
+    let best = maxd;
+    for (const t of this.hittables()) {
+      const oc = t.hitCenter().sub(cam), u = oc.dot(d);
+      if (u < 0 || u > best) continue;
+      if (oc.clone().addScaledVector(d, -u).length() < t.hitRadius) best = u;
+    }
+    let s = 1;
+    while (s < best) {
+      const q = cam.clone().addScaledVector(d, s);
+      if (q.z < height(q.x, q.y)) { best = s; break; }
+      s += s < 20 ? 0.4 : 0.8;
+    }
+    return cam.clone().addScaledVector(d, best);
+  }
+  applyBarriers(x, y, rad) {
+    const r = Math.hypot(x, y), lim = C.ISLAND_R + 6;
+    if (r > lim) { x = x / r * lim; y = y / r * lim; }
+    [x, y] = this.trialByKey.mob.barrier(x, y, rad);
+    [x, y] = this.summit.barrier(x, y, rad);
+    return [x, y];
+  }
+  applyEnemyBarriers(e, x, y) {
+    const pit = this.trialByKey.mob;
+    if (e.home === 'pit') {
+      const dx = x - pit.x, dy = y - pit.y, d = Math.hypot(dx, dy), lim = pit.R - 0.8;
+      if (d > lim) { x = pit.x + dx / d * lim; y = pit.y + dy / d * lim; }
+    } else if (e.home === 'boss') {
+      const r = Math.hypot(x, y), lim = C.SEAL_R - 1;
+      if (r > lim) { x = x / r * lim; y = y / r * lim; }
+    } else {
+      const dx = x - pit.x, dy = y - pit.y, d = Math.hypot(dx, dy);
+      if (d < pit.R + 1.2 && d > 1e-3) { x = pit.x + dx / d * (pit.R + 1.2); y = pit.y + dy / d * (pit.R + 1.2); }
+      const r = Math.hypot(x, y);
+      if (r < C.SEAL_R + 1.5 && r > 1e-3) { x = x / r * (C.SEAL_R + 1.5); y = y / r * (C.SEAL_R + 1.5); }
+    }
+    return [x, y];
+  }
+
+  // ================================================================ events
+  banner(t, s = '', dur = 2.5, small = false) { this.hud?.banner(t, s, dur, small); }
+  hitstop(t) { this.hitstopT = Math.max(this.hitstopT, t); }
+  onMeleeConnect(pos, t) {
+    const big = t.big || t === this.boss || this.player.state === 'spin';
+    this.hitstop(big ? 0.09 : 0.06); this.camrig.shake(big ? 0.2 : 0.12);
+  }
+  onPlayerDown() {
+    this.hud.hurt(1);
+    this.banner('Antler-1 is down!', 'Regrouping at the last checkpoint...', 2.4);
+    for (const t of this.trials) t.onPlayerDown();
+    if (this.bossState === 'fight' && this.boss.active) this._bossFail = true;
+    this.controls.resetAim();
+  }
+  onPlayerRespawn() {
+    if (this._bossFail) {
+      this._bossFail = false;
+      this.boss.reset();
+      for (const e of this.enemies) if (e.home === 'boss' && e.alive) e.alive = false;
+      this.summit.arena = false; this.bossState = 'open'; this.atmo.setMood('boss', 0);
+      this.banner('Grumbleback slumbers again', 'Return to the summit when ready.', 2.6);
+    }
+    const cp = this.player.checkpoint;
+    for (const e of this.enemies) if (e.alive && e.home === 'world' && e.pos.distanceTo(cp) < 10) e.pos.copy(e.origin);
+  }
+  onEnemyKilled(e) { this.kills++; if (this.player.lockTarget === e) this.player.lockTarget = null; }
+  onPlayerHurt(n) { this.hud.hurt(0.6 + 0.2 * n); this.controls.resetAim(); }
+  spawnRelic(key, x, y) { this.relicItems.push(new Relic(this, key, x, y)); }
+  collectRelic(key, pos) {
+    if (this.relics.includes(key)) return;
+    this.relics.push(key);
+    const name = C.RELICS.find((r) => r[0] === key)[2];
+    this.hud.relicGet(key); this.audio.play('chime', 1); this.atmo.flash(0.35);
+    const p = this.player;
+    p.heal(C.PLAYER.max_hp);
+    p.checkpoint = V(pos.x, pos.y + 2.5, height(pos.x, pos.y + 2.5));
+    if (key !== 'boss') this.summit.light(key);
+    const n = this.relics.length;
+    if (key === 'boss') { this.banner(name + ' recovered!', 'All five relics. The sky is answering...', 3); this.bossState = 'done'; this._vortexT = 2.5; }
+    else if (n < 4) this.banner(name + ' recovered!', `${n} of 5 relics. ${this._hintNext()}`, 3.2);
+    else this.banner(name + ' recovered!', '4 of 5. The summit seal is breaking...', 3);
+    if (this.bossState === 'sealed' && this.summit.open) this.bossState = 'open';
+  }
+  onBossDefeated() {
+    this.bossState = 'done'; this.atmo.setMood('boss', 0); this.summit.arena = false;
+    for (const e of this.enemies) if (e.home === 'boss' && e.alive) e.die();
+    this.spawnRelic('boss', 0, 0);
+    this.banner('Grumbleback is defeated!', 'Claim the Kiln Heart.', 3);
+  }
+  _bossFlow() {
+    const p = this.player;
+    if (this.bossState === 'open' && p.alive && this.summit.open && Math.hypot(p.pos.x, p.pos.y) < 11 && p.pos.z > C.SUMMIT_H - 2.5) {
+      this.bossState = 'fight'; this.summit.arena = true;
+      this.boss.reset(); this.boss.wake();
+      this.atmo.setMood('boss', 1); this.camrig.shake(0.4);
+      p.checkpoint = V(0, 22, height(0, 22));
+      this.banner('Grumbleback, the Kiln Golem', 'Strike the glowing core when it flares!', 3.2);
+    }
+  }
+  _interact() {
+    for (const t of this.trials) if (t.interact()) return;
+    this.extraction.interact();
+  }
+  currentPrompt() {
+    for (const t of this.trials) { const s = t.prompt(); if (s) return s; }
+    return this.extraction.prompt();
+  }
+  activeTimer() { for (const t of this.trials) { const v = t.timer(); if (v != null) return v; } return null; }
+  nextKey() {
+    for (const k of ['bolt', 'ring', 'echo', 'mob']) if (!this.relics.includes(k)) return k;
+    return this.relics.includes('boss') ? null : 'boss';
+  }
+  _hintNext() {
+    const k = this.nextKey();
+    if (!C.SITES[k]) return '';
+    const s = C.SITES[k], p = this.player.pos;
+    const a = ((Math.atan2(s.x - p.x, s.y - p.y) / RAD) % 360 + 360) % 360;
+    const names = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'];
+    return `Next: ${s.name}, to the ${names[Math.floor((a + 22.5) / 45) % 8]}.`;
+  }
+  objective() {
+    const n = this.relics.length, ex = this.extraction.state;
+    if (ex === 'opening' || ex === 'descending') return 'Hold the summit: extraction inbound';
+    if (ex === 'landed') return 'Board the extraction pod';
+    if (this.relics.includes('boss')) return 'Wait for extraction at the summit';
+    if (this.bossState === 'fight') return 'Defeat Grumbleback';
+    if (this.relicItems.some((r) => r.key === 'boss')) return 'Claim the Kiln Heart';
+    if (this.summit.open) return `Climb to the summit (${n}/5 relics)`;
+    const act = this.trials.find((t) => t.state === 'active');
+    if (act) return act.title;
+    if (this.relicItems.length) return 'Grab the relic!';
+    return `Relics ${n}/5  ·  Find: ${['bolt', 'ring', 'echo', 'mob'].filter((k) => !this.relics.includes(k)).map((k) => C.SITES[k].name).join(', ')}`;
+  }
+
+  // ================================================================ debug (F1)
+  debugText() {
+    const p = this.player;
+    return `F1 DEBUG  fps ${Math.round(this.fps || 0)}  res ${this.pr.toFixed(2)}\n1-4 grant relic  5 all relics  6-9 warp trial\nG god ${p.god ? 'ON' : 'off'}  T time +2h (${this.atmo.clockStr()})  M stop-motion ${CLOCK.enabled ? 'ON' : 'off'}\nB boss to 5%  O open portal  K kill nearby  H heal\npos ${p.pos.x.toFixed(1)} ${p.pos.y.toFixed(1)} ${p.pos.z.toFixed(1)}  mode ${this.mode}  boss ${this.bossState}`;
+  }
+  debugKey(k) {
+    if (this.mode !== 'play') return;
+    const p = this.player, keys = ['bolt', 'ring', 'echo', 'mob'];
+    if ('1234'.includes(k) && k.length === 1) {
+      const key = keys[+k - 1];
+      if (!this.relics.includes(key)) { this.trialByKey[key].state = 'done'; this.trialByKey[key].pad.visible = false; this.collectRelic(key, p.pos); }
+    } else if (k === '5') {
+      for (const key of keys) if (!this.relics.includes(key)) { this.trialByKey[key].state = 'done'; this.collectRelic(key, p.pos); }
+      if (!this.relics.includes('boss')) this.collectRelic('boss', p.pos);
+    } else if ('6789'.includes(k) && k.length === 1) { const s = C.SITES[keys[+k - 6]]; p.teleport(s.x, s.y + 5, 180); }
+    else if (k === 'g') p.god = !p.god;
+    else if (k === 't') this.atmo.time = (this.atmo.time + 1 / 12) % 1;
+    else if (k === 'm') CLOCK.enabled = !CLOCK.enabled;
+    else if (k === 'b') { if (this.boss.active) this.boss.hp = Math.max(1, Math.floor(this.boss.maxHp * 0.05)); }
+    else if (k === 'o') this.extraction.open();
+    else if (k === 'k') { for (const e of this.enemies) if (e.alive && e.pos.distanceTo(p.pos) < 20) e.die(); }
+    else if (k === 'h') p.heal(99);
+  }
+}

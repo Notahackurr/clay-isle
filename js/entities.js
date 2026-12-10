@@ -130,17 +130,21 @@ export class Player {
       const lp = this.lockTarget.lockPoint();
       if (!this.lockTarget.alive || lp.distanceTo(this.pos) > 26) this.lockTarget = null;
     }
-    if (inp.pressed.has('jump')) this.jbuf = P.buffer;
+    if (inp.pressed.has('jump')) this.jbuf = ['slash', 'spin', 'roll', 'hurt'].includes(this.state) ? 0.4 : P.buffer;
+    // buffer roll / slash / shot pressed during an action so it fires the moment that action can be cancelled
+    if (['slash', 'spin', 'roll', 'hurt', 'aim_out'].includes(this.state)) for (const a of ['roll', 'attack', 'shoot']) if (inp.pressed.has(a)) this.abuf = { a, t: 0.45 };
+    if (this.abuf && (this.abuf.t -= dt) <= 0) this.abuf = null;
+    const want = (a) => inp.pressed.has(a) || (this.abuf && this.abuf.a === a);
     if (inp.released.has('jump') && this.vz > 0 && !this.jumpCut && this.state === 'move' && !this.onGround) { this.vz *= 0.55; this.jumpCut = true; }
     const sprinting = inp.held.has('sprint') && wl > 0.3 && this.onGround && this.stamina > 1 && this.staminaLock <= 0 && this.state === 'move';
     this.sprintK = damp(this.sprintK, sprinting ? 1 : 0, 5, dt);
     const st = this.state;
     let wantV = V(), cap = 0;
     if (st === 'move') {
-      if (inp.pressed.has('roll') && this.onGround && this._spend(P.roll_cost)) this._startRoll(wl > 0.2 ? wish : this.forward());
-      else if (inp.held.has('aim') && this.onGround) this._startAim();
-      else if (inp.pressed.has('shoot') && this.onGround && this.shootCd <= 0) this._startQuickshot();
-      else if (inp.pressed.has('attack')) this._startSlash(wish, wl, false);
+      if (want('roll') && this.onGround && this._spend(P.roll_cost)) { this.abuf = null; this._startRoll(wl > 0.2 ? wish : this.forward()); }
+      else if (inp.held.has('aim') && this.onGround) { this.abuf = null; this._startAim(); }
+      else if (want('shoot') && this.onGround && this.shootCd <= 0) { this.abuf = null; this._startQuickshot(); }
+      else if (want('attack')) { this.abuf = null; this._startSlash(wish, wl, false); }
       else if (this.jbuf > 0 && (this.onGround || this.coyote > 0)) this._jump();
       if (this.state === 'move') {
         const spd = (sprinting ? P.run : P.walk) * wl;
@@ -156,8 +160,9 @@ export class Player {
       if (spec.hit[0] - 3 <= fr && fr <= spec.hit[0] + 4) wantV = this.forward().multiplyScalar(st === 'slash' ? 4.5 : 2.5);
       if (st === 'slash' && inp.pressed.has('attack') && fr >= 12) this.comboQueued = true;
       if (st === 'slash' && this.comboQueued && fr >= SLASH.combo[0]) this._startSlash(wish, wl, true);
-      else if (fr >= spec.hit[1] && inp.pressed.has('roll') && this._spend(P.roll_cost)) this._startRoll(wl > 0.2 ? wish : this.forward());
-      else if (fr >= spec.hit[1] + 6 && wl > 0.4) this._toMove();
+      else if (fr >= spec.hit[1] - 2 && want('roll') && this._spend(P.roll_cost)) { this.abuf = null; this._startRoll(wl > 0.2 ? wish : this.forward()); }
+      else if (fr >= spec.hit[1] + 2 && this.jbuf > 0 && this.onGround) { this._toMove(); this._jump(); }
+      else if (fr >= spec.hit[1] + 4 && wl > 0.4) this._toMove();
       else if (!this.anim.busy('melee')) this._toMove();
       if (this.state === 'slash' || this.state === 'spin') {
         this._meleeHits(this.state === 'slash' ? SLASH : SPIN, this.state);
@@ -165,8 +170,11 @@ export class Player {
       }
     } else if (st === 'roll') {
       const k = this.stT / P.roll_time, sp = P.roll_speed * (1 - 0.55 * k * k);
+      if (wl > 0.2) this.h = approachAngle(this.h, headingOf(wish.x, wish.y), 3, dt);   // slight steering mid-roll
       wantV = this.forward().multiplyScalar(sp);
-      if (k >= 1) this._toMove();
+      if (k >= 0.72 && (want('attack') || (this.jbuf > 0 && this.onGround))) this._toMove();
+      else if (k >= 0.85 && wl > 0.3) this._toMove();
+      else if (k >= 1) this._toMove();
     } else if (st === 'aim') {
       this.weapons(true); this.aiming = true;
       const ad = cam.aimDir();
@@ -196,7 +204,8 @@ export class Player {
       } else if (!this.pendingShot && (!this.anim.busy('bow') || (wl > 0.5 && this.stT > 0.35))) { this.weapons(false); this._toMove(); }
       else if (inp.pressed.has('roll') && this._spend(P.roll_cost)) { this.weapons(false); this._startRoll(wl > 0.2 ? wish : this.forward()); }
     } else if (st === 'hurt') {
-      if (this.stT > 0.38) this._toMove();
+      if (this.stT > 0.18 && want('roll') && this._spend(P.roll_cost)) { this.abuf = null; this._startRoll(wl > 0.2 ? wish : this.forward()); }
+      else if (this.stT > 0.3) this._toMove();
     }
     if (this.state !== 'spin') { this.spinVis = damp(this.spinVis, this.spinVis < 180 ? 0 : 360, 12, dt); if (this.spinVis > 359) this.spinVis = 0; }
     if (this.state !== 'aim') { this.aiming = false; this.aimReady = 0; }
@@ -226,7 +235,7 @@ export class Player {
     const tgt = this.lockTarget || this.g.bestMeleeTarget(this.pos, wl < 0.2 ? this.forward() : wish);
     if (tgt) { const d = tgt.hitCenter().sub(this.pos); if (d.length() < 5) this.h = headingOf(d.x, d.y); }
     else if (wl > 0.2) this.h = headingOf(wish.x, wish.y);
-    this.swingHit = new Set(); this.comboQueued = false; this.weapons(false);
+    this.swingHit = new Set(); this.comboQueued = false; this.weapons(false); this.abuf = null;
     if (spin) {
       this.setState('spin');
       this.anim.play('slash', { start: SPIN.start, end: SPIN.end, speed: SPIN.speed, fade_in: 0.05, fade_out: 0.2, tag: 'melee' });
@@ -323,7 +332,10 @@ export class Player {
       const k = 1 - Math.exp(-dt * (this.onGround ? 14 : 2));
       this.vel.add(wantV.clone().sub(this.vel).multiplyScalar(k));
     } else {
-      const dv = wantV.clone().sub(this.vel), m = dv.length(), step = acc * dt;
+      // brake harder than we accelerate, and harder still when reversing, so stops and turnarounds feel crisp
+      const stopping = wantV.lengthSq() < 0.01, reversing = this.vel.x * wantV.x + this.vel.y * wantV.y < 0;
+      const a = this.onGround ? acc * (stopping ? 1.6 : reversing ? 2.0 : 1) : acc;
+      const dv = wantV.clone().sub(this.vel), m = dv.length(), step = a * dt;
       if (m > step) dv.multiplyScalar(step / m);
       this.vel.add(dv);
     }

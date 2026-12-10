@@ -26,7 +26,7 @@ export const C = {
     bolt: [1.0, 0.78, 0.25], ring: [0.35, 0.85, 0.85], echo: [0.62, 0.42, 0.95], mob: [0.95, 0.6, 0.2], boss: [1.0, 0.35, 0.25],
   },
   PLAYER: {
-    height: 1.9, radius: 0.45, walk: 4.4, run: 7.8, accel: 38, air_accel: 14, turn: 14,
+    height: 1.9, radius: 0.45, walk: 4.4, run: 7.8, accel: 44, air_accel: 16, turn: 17,
     gravity: 26, jump_v: 9.6, coyote: 0.12, buffer: 0.14,
     roll_speed: 11.5, roll_time: 0.62, roll_iframes: [0.05, 0.45], roll_cost: 24,
     stamina: 100, stamina_regen: 34, sprint_cost: 16, max_hp: 12, inv_time: 1.0,

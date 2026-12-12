@@ -226,8 +226,8 @@ export class Game {
   title() {
     this.mode = 'title';
     const body = this.touch
-      ? 'Recover five relics from the trials, the Mudling Pit and the Kiln Golem, then hold the summit for extraction. The sea has no edge: dive for cave mazes and their treasure.\n\nLeft thumb: move (push to the edge to sprint)  ·  Right thumb: drag to look, tap to slash\nSLASH x3 combo  ·  JUMP then SLASH: ground slam  ·  AIM then SLASH fires  ·  slots 1-3 pick blade / ranged / shovel\nSwimming: look and push to steer, JUMP rises, DOWN dives'
-      : 'Recover five relics from the trials, the Mudling Pit and the Kiln Golem, then hold the summit for extraction. The sea has no edge: dive for cave mazes and their treasure.\n\nWASD move  ·  Mouse look  ·  Space jump  ·  Shift sprint  ·  Ctrl roll  ·  1/2/3 or wheel: blade / ranged / shovel\nClick slash (x3 combo)  ·  Jump + click: ground slam  ·  Right click aim  ·  R quick shot  ·  Q lock  ·  E interact\nSwimming: mouse + W steer in 3D  ·  Space rise  ·  Ctrl / C / X dive';
+      ? 'Recover five relics from the trials, the Mudling Pit and the Kiln Golem, then hold the summit for extraction. The sea has no edge: dive into the dark sea caves for their treasure.\n\nLeft thumb: move (push to the edge to sprint)  ·  Right thumb: drag to look, tap to slash\nSLASH x3 combo  ·  JUMP then SLASH: ground slam  ·  AIM then SLASH fires  ·  slots 1-3 pick blade / ranged / shovel\nSwimming: look and push to steer, JUMP rises, DOWN dives'
+      : 'Recover five relics from the trials, the Mudling Pit and the Kiln Golem, then hold the summit for extraction. The sea has no edge: dive into the dark sea caves for their treasure.\n\nWASD move  ·  Mouse look  ·  Space jump  ·  Shift sprint  ·  Ctrl roll  ·  1/2/3 or wheel: blade / ranged / shovel\nClick slash (x3 combo)  ·  Jump + click: ground slam  ·  Right click aim  ·  R quick shot  ·  Q lock  ·  E interact\nSwimming: mouse + W steer in 3D  ·  Space rise  ·  Ctrl / C / X dive';
     this.hud.showScreen('title', 'Clay Isle', 'RELIC RUN', body, this.touch ? 'Tap to begin' : 'Click or press Enter to begin');
   }
   start() {
@@ -454,7 +454,7 @@ export class Game {
   }
   depthLabel() {
     const R = this.region, p = this.player.pos;
-    if (R) return R.kind === 'maze' ? 'Sea cave' : `Chasm layer ${R.layer}  ·  ${Math.round((R.TOP - p.z) + (R.layer - 1) * 50)} m down`;
+    if (R) return R.kind === 'maze' ? 'Sea cave' : `Chasm layer ${R.layer}  ·  ${Math.round((R.TOP - p.z) + (R.layer - 1) * R.TOP)} m down`;
     const r = Math.hypot(p.x, p.y), yd = Math.max(0, (r - SEA.DARK_R0) / 0.9144), D = darkness(p.x, p.y);
     const dep = Math.max(0, this.waterZ(p.x, p.y) - p.z);
     return `${Math.round(r / 0.9144)} yd out${dep > 0.5 ? `  ·  ${dep.toFixed(0)} m deep` : ''}${yd > 0 ? `  ·  dark ${Math.round(D * 100)}%` : ''}`;
@@ -490,7 +490,7 @@ export class Game {
       this._setRegion(new Maze(this, cave));
       this.player._startSwim();
       this._snapCam();
-      this.banner('Sea Cave', this.items.s.prizes < 4 ? 'A treasure chest waits at the heart of the maze. The green ring leads back out.' : 'Crystal waits in the dead ends. The green ring leads back out.', 3.4);
+      this.banner('Sea Cave', this.items.s.prizes < 4 ? 'The tunnels twist and dive. Treasure waits in the deepest chamber. The green ring leads back out.' : 'Crystal waits in the dead ends. The green ring leads back out.', 3.4);
     });
   }
   leaveRegion() {
@@ -673,7 +673,7 @@ export class Game {
   objective() {
     if (this.region) return this.region.objective();
     const pp = this.player.pos, rr = Math.hypot(pp.x, pp.y);
-    if (rr > 150) return `Open sea  ·  ${this.depthLabel()}  ·  glowing rings on the sea floor lead into cave mazes`;
+    if (rr > 150) return `Open sea  ·  ${this.depthLabel()}  ·  glowing rings on the sea floor lead into sea caves`;
     const n = this.relics.length, ex = this.extraction.state;
     if (ex === 'opening' || ex === 'descending') return 'Hold the summit: extraction inbound';
     if (ex === 'landed') return 'Board the extraction pod';

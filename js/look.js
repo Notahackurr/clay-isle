@@ -515,12 +515,15 @@ export class Atmosphere {
     // lanterns: light at dusk; the nearest few drive the real light pool
     const lk = R ? 1 : ss(0.25, 0.65, nk) + mb * 0.3;
     const order = (R ? R.lights : this.lanterns).slice().sort((A, B) => A.pos.distanceToSquared(f) - B.pos.distanceToSquared(f));
+    if (R && R.fill) order.unshift(R.fill);   // a region's wide, soft fill light takes the first slot
     this.pool.forEach((pl, i) => {
       const L = order[i];
+      pl.decay = L && L.flat ? 0 : 2;
       if (!L || lk < 0.02) { pl.intensity = 0; return; }
       const flick = 0.9 + 0.1 * Math.sin(CLOCK.envTime * 9 + L.pos.x);
       pl.position.copy(L.pos);
-      if (L.col) { pl.color.setRGB(...L.col); pl.intensity = (L.k ?? 40) * flick; pl.distance = L.dist ?? 16; }
+      if (L.flat) { pl.color.setRGB(...L.col); pl.intensity = L.k; pl.distance = 0; }
+      else if (L.col) { pl.color.setRGB(...L.col); pl.intensity = (L.k ?? 40) * flick; pl.distance = L.dist ?? 16; }
       else { pl.color.setRGB(1.0, 0.72, 0.38); pl.intensity = 6 * lk * flick * 9; pl.distance = 16; }
     });
     if (this.glowMat) {

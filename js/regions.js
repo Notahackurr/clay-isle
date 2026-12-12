@@ -1,8 +1,8 @@
-// Pocket regions far from the island: water-filled cave mazes behind the glowing sea-floor mouths,
+// Pocket regions far from the island: dark, terrain-carved sea caves behind the glowing sea-floor mouths,
 // and the dig chasms under the island: layer after layer of giant glowing fungi, crystals and vines,
 // each one deeper and darker. Every region keeps a way back up.
 import * as THREE from 'three';
-import { clamp, lerp, ss, rng, vnoise, hash2, rand } from './core.js';
+import { clamp, lerp, ss, rng, vnoise, fbm, hash2, rand } from './core.js';
 import { clayMaterial, fxMesh, ringGeo, tubeGeo } from './fx.js';
 import { ownMaterials } from './assets.js';
 import { spriteGeometry, glowMaterial } from './look.js';
@@ -79,14 +79,56 @@ class Region {
   }
 }
 
-// ======================================================================= cave maze (water filled)
+// ---------------------------------------------------------------- shared helpers
+// a coloured terrain grid: positions from a height array, triangles kept where keep(i) for any corner
+function gridMesh(nx, ny, x0, y0, G, H, col, keep, flip, mat) {
+  const pos = new Float32Array(nx * ny * 3), cc = new Float32Array(nx * ny * 3), idx = [];
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const k = j * nx + i; pos[k * 3] = x0 + i * G; pos[k * 3 + 1] = y0 + j * G; pos[k * 3 + 2] = H[k];
+    cc[k * 3] = col[k * 3]; cc[k * 3 + 1] = col[k * 3 + 1]; cc[k * 3 + 2] = col[k * 3 + 2];
+  }
+  for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) {
+    const a = j * nx + i, b = a + 1, c = a + nx, d = c + 1;
+    if (keep && !(keep(a) || keep(b) || keep(c) || keep(d))) continue;
+    if (flip) idx.push(a, c, b, b, c, d); else idx.push(a, b, c, b, d, c);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.BufferAttribute(cc, 3));
+  g.setIndex(idx); g.computeVertexNormals();
+  const m = own(new THREE.Mesh(g, mat)); m.receiveShadow = true; m.castShadow = false; m.frustumCulled = false;
+  return m;
+}
+function vcMat(rough = 0.95) { const m = clayMaterial([1, 1, 1], rough); m.vertexColors = true; return m; }
+// soft additive glow sprites, one mesh per hue
+function glowCloud(root, pts, sizes, tint, wander = 0) {
+  if (!pts.length) return null;
+  const m = own(new THREE.Mesh(spriteGeometry(pts, sizes.map((s, i) => [hash2(i, 7, 3), s])), glowMaterial(wander)));
+  m.frustumCulled = false; m.renderOrder = 20; m.material.uniforms.tint.value.set(...tint); root.add(m);
+  return m;
+}
+// a flat-topped shelf: lumpy cone under a flat top (z = 0 is the walking surface)
+function shelfGeo(r, thick, lump, seed, dome = 0) {
+  const g = new THREE.CylinderGeometry(r, r * 0.28, thick, 40, 5, false).rotateX(Math.PI / 2).translate(0, 0, -thick / 2);
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i), a = Math.atan2(y, x), rr = Math.hypot(x, y) / r;
+    const top = z > -0.02;
+    const n = 1 + lump * (vnoise(Math.cos(a) * 2.2 + seed, Math.sin(a) * 2.2, 5) - 0.5) * 2 * (top ? 0.5 : 1);
+    p.setXYZ(i, x * n, y * n, top ? dome * (1 - rr * rr) + 0.05 * Math.sin(rr * 18) * rr : z * (1 + 0.25 * (vnoise(x * 0.6, y * 0.6, seed) - 0.5)));
+  }
+  g.computeVertexNormals();
+  return g;
+}
+
+// ======================================================================= sea cave (water filled)
+// A maze graph carved as winding, rising and falling rock tunnels: a floor and a ceiling heightfield
+// that pinch together into walls, so every passage is shaped by the terrain, not by boxes.
 export class Maze extends Region {
   constructor(g, cave) {
     super(g, 'maze', 30000, 0);
     const R = rng(cave.seed || 7);
-    this.cave = cave; this.water = true; this.lampPower = 80;
-    const N = this.N = 7 + Math.floor(R() * 4), CELL = this.CELL = 7, W = this.WALL = 1.3, HZ = this.HZ = 6.2;
-    // recursive backtracker
+    this.cave = cave; this.water = true; this.lampPower = 95;
+    const N = this.N = 6 + Math.floor(R() * 3), CELL = this.CELL = 15;
     const open = new Uint8Array(N * N), seen = new Uint8Array(N * N);
     const DIRS = [[1, 0, 1, 4], [0, 1, 2, 8], [-1, 0, 4, 1], [0, -1, 8, 2]];
     const stack = [0]; seen[0] = 1;
@@ -97,11 +139,7 @@ export class Maze extends Region {
       const [dx, dy, a, b] = opts[Math.floor(R() * opts.length)], n = (cj + dy) * N + ci + dx;
       open[c] |= a; open[n] |= b; seen[n] = 1; stack.push(n);
     }
-    // a few loops so it is a maze, not a corridor
-    for (let k = 0; k < N; k++) {
-      const i = Math.floor(R() * (N - 1)), j = Math.floor(R() * N), c = j * N + i;
-      open[c] |= 1; open[c + 1] |= 4;
-    }
+    for (let k = 0; k < Math.floor(N * 0.7); k++) { const i = Math.floor(R() * (N - 1)), j = Math.floor(R() * N), c = j * N + i; open[c] |= 1; open[c + 1] |= 4; }
     this.open = open;
     const dist = new Int32Array(N * N).fill(-1), q = [0]; dist[0] = 0;
     while (q.length) {
@@ -109,109 +147,174 @@ export class Maze extends Region {
       for (const [dx, dy, a] of DIRS) if (open[c] & a) { const n = (cj + dy) * N + ci + dx; if (dist[n] < 0) { dist[n] = dist[c] + 1; q.push(n); } }
     }
     let end = 0; for (let c = 0; c < N * N; c++) if (dist[c] > dist[end]) end = c;
-    this.end = end;
-    const O = this.O, cc = (c) => V(O.x + ((c % N) + 0.5) * CELL, O.y + (((c / N) | 0) + 0.5) * CELL, 0);
-    this.cellCenter = cc;
-    // walls as boxes
-    const boxes = this.boxes = [];
-    for (let j = 0; j < N; j++) for (let i = 0; i <= N; i++) {
-      const left = i > 0 ? j * N + i - 1 : -1;
-      if (i === 0 || i === N || !(open[left] & 1)) { const X = O.x + i * CELL, Y = O.y + j * CELL; boxes.push([X - W / 2, Y - W / 2, X + W / 2, Y + CELL + W / 2]); }
-    }
-    for (let i = 0; i < N; i++) for (let j = 0; j <= N; j++) {
-      const below = j > 0 ? (j - 1) * N + i : -1;
-      if (j === 0 || j === N || !(open[below] & 2)) { const X = O.x + i * CELL, Y = O.y + j * CELL; boxes.push([X - W / 2, Y - W / 2, X + CELL + W / 2, Y + W / 2]); }
-    }
-    this.bgrid = new Map();
-    for (const b of boxes) for (let i = Math.floor((b[0] - O.x) / CELL); i <= Math.floor((b[2] - O.x) / CELL); i++) for (let j = Math.floor((b[1] - O.y) / CELL); j <= Math.floor((b[3] - O.y) / CELL); j++) {
-      const k = i * 1000 + j; (this.bgrid.get(k) || this.bgrid.set(k, []).get(k)).push(b);
-    }
-    this._build(R, dist);
-  }
-  _build(R, dist) {
-    const g = this.g, A = g.assets, N = this.N, CELL = this.CELL, HZ = this.HZ, O = this.O, root = this.root;
-    // walls: lumpy rock slabs
-    const bg = new THREE.BoxGeometry(1, 1, 1, 3, 6, 4).translate(0, 0, 0.5);
-    const p = bg.attributes.position;
-    for (let i = 0; i < p.count; i++) { const x = p.getX(i), y = p.getY(i), z = p.getZ(i); p.setXYZ(i, x * (1 + 0.22 * Math.sin(y * 13 + z * 7)), y, z); }
-    bg.computeVertexNormals();
-    const wm = clayMaterial([0.2, 0.24, 0.3], 0.95);
-    const walls = own(new THREE.InstancedMesh(bg, wm, this.boxes.length));
-    const m4 = new THREE.Matrix4();
-    this.boxes.forEach((b, i) => walls.setMatrixAt(i, m4.makeScale(b[2] - b[0], b[3] - b[1], HZ).setPosition((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, -0.2)));
-    walls.receiveShadow = true; walls.castShadow = false; root.add(walls);
-    const S = N * CELL + 4;
-    const floor = own(new THREE.Mesh(new THREE.PlaneGeometry(S, S, 24, 24), clayMaterial([0.42, 0.36, 0.28], 0.95)));
-    const fp = floor.geometry.attributes.position;
-    for (let i = 0; i < fp.count; i++) fp.setZ(i, (vnoise(fp.getX(i) * 0.4, fp.getY(i) * 0.4, 3) - 0.5) * 0.3);
-    floor.geometry.computeVertexNormals();
-    floor.position.set(O.x + S / 2 - 2, O.y + S / 2 - 2, 0); floor.receiveShadow = true; root.add(floor);
-    const ceil = own(new THREE.Mesh(new THREE.PlaneGeometry(S, S, 8, 8), clayMaterial([0.16, 0.18, 0.24], 0.95)));
-    ceil.rotation.x = Math.PI; ceil.position.set(O.x + S / 2 - 2, O.y + S / 2 - 2, HZ); root.add(ceil);
-    // decor and glow
+    this.end = end; this.dist = dist;
+    // chambers: jittered, at different depths
+    const O = this.O, ns = (cave.seed || 7) % 911;
+    this.nodes = [];
     for (let c = 0; c < N * N; c++) {
-      const cen = this.cellCenter(c);
-      if (R() < 0.55) A.make('kelp', root, [cen.x + rand(-2, 2), cen.y + rand(-2, 2), 0], rand(0, 360), 1.6 + R() * 1.6);
-      if (R() < 0.45) A.make('stalag', root, [cen.x + rand(-2.4, 2.4), cen.y + rand(-2.4, 2.4), -0.1], rand(0, 360), 0.9 + R() * 1.2);
-      if (R() < 0.35) { const s = A.make('stalag', root, [cen.x + rand(-2.4, 2.4), cen.y + rand(-2.4, 2.4), HZ + 0.1], rand(0, 360), 0.9 + R()); s.rotation.x = Math.PI; }
-      if (c !== 0 && R() < 0.3) {
-        const col = HUES[Math.floor(R() * HUES.length)], x = cen.x + rand(-2.2, 2.2), y = cen.y + rand(-2.2, 2.2);
-        glowify(A.make('crystal', root, [x, y, -0.05], rand(0, 360), 0.9 + R() * 0.7), col, 1.4);
-        this.lights.push({ pos: V(x, y, 1.6), col, k: 30, dist: 11 });
+      const i = c % N, j = (c / N) | 0;
+      const x = O.x + (i + 0.5) * CELL + (R() - 0.5) * CELL * 0.42, y = O.y + (j + 0.5) * CELL + (R() - 0.5) * CELL * 0.42;
+      const z = c === 0 ? 0 : (vnoise(i * 0.55 + 3, j * 0.55, ns) - 0.5) * 22 + (R() - 0.5) * 4;
+      const r = c === end ? 8 : c === 0 ? 5.5 : 3.8 + R() * 2.8;
+      this.nodes.push({ x, y, z, r });
+    }
+    this.cellCenter = (c) => { const n = this.nodes[c]; return V(n.x, n.y, n.z); };
+    // tunnels: curved, pinching and bulging capsules between connected chambers
+    const segs = this.segs = [];
+    const P = (x, y, z, r) => ({ x, y, z, r });
+    for (let c = 0; c < N * N; c++) for (const [dx, dy, a] of DIRS.slice(0, 2)) {
+      if (!(open[c] & a)) continue;
+      const n = c + dx + dy * N, A = this.nodes[c], B = this.nodes[n];
+      const L = Math.hypot(B.x - A.x, B.y - A.y), px = -(B.y - A.y) / L, py = (B.x - A.x) / L, off = (R() - 0.5) * CELL * 0.6;
+      const cx = (A.x + B.x) / 2 + px * off, cy = (A.y + B.y) / 2 + py * off, cz = (A.z + B.z) / 2 + (R() - 0.5) * 5;
+      const rm = 2.5 + R() * 1.3, M = Math.max(4, Math.ceil(L / 1.6)), ph = R() * 9;
+      let prev = null;
+      for (let k = 0; k <= M; k++) {
+        const t = k / M, u = 1 - t;
+        const x = u * u * A.x + 2 * u * t * cx + t * t * B.x, y = u * u * A.y + 2 * u * t * cy + t * t * B.y, z = u * u * A.z + 2 * u * t * cz + t * t * B.z;
+        let r = t < 0.5 ? lerp(A.r * 0.8, rm, ss(0, 0.4, t)) : lerp(rm, B.r * 0.8, ss(0.6, 1, t));
+        r *= 1 + 0.22 * Math.sin(t * 7 + ph) * ss(0, 0.25, Math.min(t, 1 - t));
+        const pt = P(x, y, z, r);
+        if (prev) segs.push([prev, pt]);
+        prev = pt;
       }
     }
-    // exit portal in the first cell, the prize at the far end, gems in dead ends
-    const s0 = this.cellCenter(0);
-    this.exit = V(s0.x, s0.y, 0);
-    this.portal = fxMesh(ringGeo(0, 1.8, 40), [0.25, 1.4, 1.8, 0.8], 0.8, root); this.portal.position.set(s0.x, s0.y, 0.12);
-    this.portalRing = fxMesh(ringGeo(1.6, 2.1, 48), [0.5, 2.6, 2.8, 1], 0.5, root); this.portalRing.position.set(s0.x, s0.y, 0.15);
-    this.lights.push({ pos: V(s0.x, s0.y, 2), col: [0.3, 0.9, 1], k: 34, dist: 12 });
-    const e = this.cellCenter(this.end);
-    this._chest(e.x, e.y, 0, 'weapon', `maze:${this.cave.seed}:end`, 1.5);
-    for (let c = 1; c < N * N; c++) {
+    for (const n of this.nodes) segs.push([P(n.x - 0.8, n.y, n.z - 0.3, n.r), P(n.x + 0.8, n.y + 0.4, n.z + 0.3, n.r * 0.95)]);
+    this._field();
+    this._build(R);
+  }
+  // sample the tunnels into floor / ceiling / clearance grids
+  _field() {
+    const segs = this.segs, G = this.G = 0.75;
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (const [a] of segs) { x0 = Math.min(x0, a.x - a.r - 4); y0 = Math.min(y0, a.y - a.r - 4); x1 = Math.max(x1, a.x + a.r + 4); y1 = Math.max(y1, a.y + a.r + 4); }
+    const nx = this.nx = Math.ceil((x1 - x0) / G) + 1, ny = this.ny = Math.ceil((y1 - y0) / G) + 1;
+    this.x0 = x0; this.y0 = y0;
+    const HB = 8, hash = new Map();
+    segs.forEach((s, si) => {
+      const [a, b] = s, rr = Math.max(a.r, b.r) * 1.3 + 1;
+      for (let i = Math.floor((Math.min(a.x, b.x) - rr) / HB); i <= Math.floor((Math.max(a.x, b.x) + rr) / HB); i++)
+        for (let j = Math.floor((Math.min(a.y, b.y) - rr) / HB); j <= Math.floor((Math.max(a.y, b.y) + rr) / HB); j++) {
+          const k = i * 100003 + j; (hash.get(k) || hash.set(k, []).get(k)).push(si);
+        }
+    });
+    const F = this.F = new Float32Array(nx * ny), Cc = this.Cc = new Float32Array(nx * ny), S = this.S = new Float32Array(nx * ny);
+    const ns = this.cave.seed % 577;
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      const x = x0 + i * G, y = y0 + j * G, k = j * nx + i;
+      const wob = 1 + 0.24 * (vnoise(x * 0.17, y * 0.17, ns) - 0.5) * 2 + 0.09 * (vnoise(x * 0.6, y * 0.6, ns + 1) - 0.5) * 2;
+      let bestQ = 1e9, bz = 0, bs = -1e9, fl = 1e9, cl = -1e9;
+      for (const si of hash.get(Math.floor(x / HB) * 100003 + Math.floor(y / HB)) || []) {
+        const [a, b] = segs[si], dx = b.x - a.x, dy = b.y - a.y, L2 = dx * dx + dy * dy || 1e-6;
+        const t = clamp(((x - a.x) * dx + (y - a.y) * dy) / L2, 0, 1);
+        const d = Math.hypot(x - a.x - dx * t, y - a.y - dy * t), r = (a.r + (b.r - a.r) * t) * wob, zc = a.z + (b.z - a.z) * t;
+        const qq = d / r;
+        if (qq < bestQ) { bestQ = qq; bz = zc; bs = r - d; }
+        if (d < r) { const h = Math.sqrt(r * r - d * d), e = ss(0, 1.4, r - d); fl = Math.min(fl, zc - h * 0.68 + (0.9 * (vnoise(x * 0.3, y * 0.3, ns + 2) - 0.5) + 0.7 * Math.pow(vnoise(x * 0.9, y * 0.9, ns + 6), 4)) * e); cl = Math.max(cl, zc + h * 0.95 + (0.8 * (vnoise(x * 0.4, y * 0.4, ns + 7) - 0.5) - 1.6 * Math.pow(vnoise(x * 0.85, y * 0.85, ns + 3), 3)) * e); }
+      }
+      S[k] = bs;
+      if (fl < cl) { F[k] = fl; Cc[k] = cl; } else { F[k] = Cc[k] = NaN; if (bs > 0) S[k] = -0.01; }
+    }
+    // solid rock takes the mid-height of the nearest open tunnel, so floor and ceiling seal into one wall
+    const q = [];
+    for (let k = 0; k < nx * ny; k++) if (!Number.isNaN(F[k])) q.push(k);
+    for (let h = 0; h < q.length; h++) {
+      const k = q[h], i = k % nx, mid = (F[k] + Cc[k]) / 2;
+      for (const n of [i > 0 ? k - 1 : -1, i < nx - 1 ? k + 1 : -1, k - nx, k + nx]) {
+        if (n < 0 || n >= nx * ny || !Number.isNaN(F[n])) continue;
+        F[n] = Cc[n] = mid; q.push(n);
+      }
+    }
+  }
+  _at(A, x, y) {
+    const fx = (x - this.x0) / this.G, fy = (y - this.y0) / this.G;
+    const i = clamp(Math.floor(fx), 0, this.nx - 2), j = clamp(Math.floor(fy), 0, this.ny - 2), u = clamp(fx - i, 0, 1), v = clamp(fy - j, 0, 1), k = j * this.nx + i;
+    return (A[k] * (1 - u) + A[k + 1] * u) * (1 - v) + (A[k + this.nx] * (1 - u) + A[k + this.nx + 1] * u) * v;
+  }
+  _build(R) {
+    const g = this.g, A = g.assets, root = this.root, nx = this.nx, ny = this.ny, G = this.G, F = this.F, Cc = this.Cc, S = this.S;
+    const n = nx * ny, cf = new Float32Array(n * 3), ccol = new Float32Array(n * 3), ns = this.cave.seed % 577;
+    for (let k = 0; k < n; k++) {
+      const x = this.x0 + (k % nx) * G, y = this.y0 + Math.floor(k / nx) * G, s = S[k];
+      const v = vnoise(x * 0.25, y * 0.25, ns + 4), wall = 1 - ss(0.2, 2.2, s), strata = 0.5 + 0.5 * Math.sin(F[k] * 2.1 + v * 3);
+      // silty floor fading into wet black rock at the walls
+      cf[k * 3] = lerp(0.2 + 0.05 * v, 0.07 + 0.03 * strata, wall); cf[k * 3 + 1] = lerp(0.21 + 0.05 * v, 0.085 + 0.03 * strata, wall); cf[k * 3 + 2] = lerp(0.2 + 0.04 * v, 0.11 + 0.035 * strata, wall);
+      const cv = vnoise(x * 0.4, y * 0.4, ns + 5);
+      ccol[k * 3] = 0.06 + 0.04 * cv; ccol[k * 3 + 1] = 0.075 + 0.04 * cv; ccol[k * 3 + 2] = 0.1 + 0.05 * cv;
+    }
+    const keep = (k) => S[k] > -1.4;
+    root.add(gridMesh(nx, ny, this.x0, this.y0, G, F, cf, keep, false, vcMat()));
+    root.add(gridMesh(nx, ny, this.x0, this.y0, G, Cc, ccol, keep, true, vcMat()));
+    // pick random open points of a given clearance band
+    const pick = (smin, smax, tries = 40) => { for (let t = 0; t < tries; t++) { const k = Math.floor(R() * n); if (S[k] > smin && S[k] < smax) return { x: this.x0 + (k % nx) * G, y: this.y0 + Math.floor(k / nx) * G, k }; } return null; };
+    // kelp, rock teeth and hanging spires
+    for (let t = 0; t < this.N * this.N * 2.2; t++) {
+      const p = pick(1.2, 99); if (!p) continue;
+      const roll = R();
+      if (roll < 0.4) A.make('kelp', root, [p.x, p.y, F[p.k] - 0.1], rand(0, 360), 1.4 + R() * 1.8);
+      else if (roll < 0.7) { const s = A.make('stalag', root, [p.x, p.y, Cc[p.k] + 0.3], rand(0, 360), 0.8 + R() * 1.6); s.rotation.x = Math.PI; }
+      else { const q = pick(0.3, 1.4); if (q) A.make('stalag', root, [q.x, q.y, F[q.k] - 0.3], rand(0, 360), 0.9 + R() * 1.8); }
+    }
+    // bioluminescent lichen on the walls and ceiling: the only light besides the lamp and a few crystals
+    const glow = [[], [], []], gs = [[], [], []];
+    for (let t = 0; t < 2600; t++) {
+      const k = Math.floor(R() * n), s = S[k]; if (s < 0.05 || s > 1.6) continue;
+      const x = this.x0 + (k % nx) * G + (R() - 0.5) * G, y = this.y0 + Math.floor(k / nx) * G + (R() - 0.5) * G;
+      const z = lerp(F[k], Cc[k], 0.35 + R() * 0.65) , h = R() < 0.62 ? 0 : R() < 0.75 ? 1 : 2;
+      glow[h].push([x, y, z]); gs[h].push(0.05 + R() * (h === 2 ? 0.2 : 0.11));
+    }
+    glowCloud(root, glow[0], gs[0], [0.25, 1.4, 1.5, 0.9]);
+    glowCloud(root, glow[1], gs[1], [0.6, 0.35, 1.6, 0.9]);
+    glowCloud(root, glow[2], gs[2], [1.2, 0.35, 0.8, 0.8]);
+    // crystal clusters in some chambers
+    this.nodes.forEach((nd, c) => {
+      if (c === 0 || R() > 0.32) return;
+      const col = HUES[Math.floor(R() * HUES.length)], a = R() * TAU, d = nd.r * 0.5;
+      const x = nd.x + Math.cos(a) * d, y = nd.y + Math.sin(a) * d, z = this._at(F, x, y);
+      glowify(A.make('crystal', root, [x, y, z - 0.1], rand(0, 360), 1 + R() * 0.8), col, 1.5);
+      this.lights.push({ pos: V(x, y, z + 1.4), col, k: 22, dist: 12 });
+    });
+    // the way out, the prize, the dead-end caches
+    const n0 = this.nodes[0], z0 = this._at(F, n0.x, n0.y);
+    this.exit = V(n0.x, n0.y, z0);
+    this.portal = fxMesh(ringGeo(0, 1.8, 40), [0.25, 1.4, 1.8, 0.8], 0.8, root); this.portal.position.set(n0.x, n0.y, z0 + 0.12);
+    this.portalRing = fxMesh(ringGeo(1.6, 2.1, 48), [0.5, 2.6, 2.8, 1], 0.5, root); this.portalRing.position.set(n0.x, n0.y, z0 + 0.15);
+    this.lights.push({ pos: V(n0.x, n0.y, z0 + 2.2), col: [0.3, 0.9, 1], k: 26, dist: 12 });
+    const e = this.nodes[this.end];
+    this._chest(e.x, e.y, this._at(F, e.x, e.y), 'weapon', `maze:${this.cave.seed}:end`, 1.5);
+    for (let c = 1; c < this.N * this.N; c++) {
       if (c === this.end) continue;
-      const bits = this.open[c]; let n = 0; for (let b = 1; b < 16; b <<= 1) if (bits & b) n++;
-      if (n === 1 && R() < 0.5) { const cen = this.cellCenter(c); this._chest(cen.x, cen.y, 0, 'gems', `maze:${this.cave.seed}:${c}`); }
+      const bits = this.open[c]; let k = 0; for (let b = 1; b < 16; b <<= 1) if (bits & b) k++;
+      if (k === 1 && R() < 0.5) { const nd = this.nodes[c]; this._chest(nd.x, nd.y, this._at(F, nd.x, nd.y), 'gems', `maze:${this.cave.seed}:${c}`); }
     }
-    // anglers in the far cells
     const far = [];
-    for (let c = 0; c < N * N; c++) if (dist[c] > 4) far.push(c);
-    for (let k = 0; k < Math.min(far.length, 2 + Math.floor(N / 3)); k++) {
-      const c = far[Math.floor(R() * far.length)], cen = this.cellCenter(c);
-      this.foes.push(new Foe(g, 'eel', cen.x, cen.y, 2.5, 'region'));
+    for (let c = 0; c < this.N * this.N; c++) if (this.dist[c] > 4) far.push(c);
+    for (let k = 0; k < Math.min(far.length, 2 + Math.floor(this.N / 3)); k++) {
+      const nd = this.nodes[far[Math.floor(R() * far.length)]];
+      this.foes.push(new Foe(g, 'eel', nd.x, nd.y, nd.z, 'region'));
     }
   }
-  spawn() { return { x: this.exit.x, y: this.exit.y, z: 2.4, h: 0 }; }
-  ambient() { return [0.05, 0.11, 0.13]; }
-  fogColor() { return [0.008, 0.045, 0.06]; }
-  fogDensity() { return 0.07; }
+  spawn() { const n = this.nodes[0]; return { x: n.x, y: n.y, z: this.exit.z + 1.2, h: 0 }; }
+  ambient() { return [0.018, 0.04, 0.05]; }
+  fogColor() { return [0.003, 0.016, 0.022]; }
+  fogDensity() { return 0.075; }
   waterZ() { return 1e4; }
-  ground() { return 0; }
-  ceil() { return this.HZ; }
-  _boxesNear(x, y) {
-    const i = Math.floor((x - this.O.x) / this.CELL), j = Math.floor((y - this.O.y) / this.CELL), out = [];
-    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (const bx of this.bgrid.get((i + a) * 1000 + j + b) || []) if (!out.includes(bx)) out.push(bx);
-    return out;
-  }
+  ground(x, y) { return this._at(this.F, x, y); }
+  ceil(x, y) { return this._at(this.Cc, x, y); }
+  clear(x, y) { return this._at(this.S, x, y); }
   push(x, y, z, rad) {
-    for (let it = 0; it < 2; it++) for (const b of this._boxesNear(x, y)) {
-      const cx = clamp(x, b[0], b[2]), cy = clamp(y, b[1], b[3]);
-      let dx = x - cx, dy = y - cy, d = Math.hypot(dx, dy);
-      if (d >= rad) continue;
-      if (d < 1e-5) {   // centre inside the box: leave by the shortest side
-        const opts = [[b[0] - rad - x, 0], [b[2] + rad - x, 0], [0, b[1] - rad - y], [0, b[3] + rad - y]];
-        opts.sort((p, q) => Math.abs(p[0] + p[1]) - Math.abs(q[0] + q[1]));
-        x += opts[0][0]; y += opts[0][1];
-      } else { x = cx + dx / d * rad; y = cy + dy / d * rad; }
+    const G = this.G, want = rad + 0.15;
+    for (let it = 0; it < 3; it++) {
+      const s = this.clear(x, y);
+      if (s >= want) break;
+      let gx = this.clear(x + G, y) - this.clear(x - G, y), gy = this.clear(x, y + G) - this.clear(x, y - G);
+      const L = Math.hypot(gx, gy); if (L < 1e-5) break;
+      gx /= L; gy /= L; x += gx * (want - s); y += gy * (want - s);
     }
     return [x, y];
   }
-  solid(x, y, z) {
-    if (z < 0.15 || z > this.HZ - 0.15) return true;
-    for (const b of this._boxesNear(x, y)) if (x > b[0] - 0.15 && x < b[2] + 0.15 && y > b[1] - 0.15 && y < b[3] + 0.15) return true;
-    return false;
-  }
-  nearExit() { const p = this.g.player.pos; return Math.hypot(p.x - this.exit.x, p.y - this.exit.y) < 2.6; }
+  solid(x, y, z) { return this.clear(x, y) < 0.1 || z < this.ground(x, y) + 0.1 || z > this.ceil(x, y) - 0.1; }
+  nearExit() { const p = this.g.player.pos; return Math.hypot(p.x - this.exit.x, p.y - this.exit.y) < 2.8 && Math.abs(p.z - this.exit.z) < 3.5; }
   prompt() { return super.prompt() || (this.nearExit() ? 'Swim out of the cave' : null); }
   interact() { if (super.interact()) return true; if (this.nearExit()) { this.g.leaveRegion(); return true; } return false; }
   update(dt) {
@@ -219,131 +322,182 @@ export class Maze extends Region {
     this._updateChests(dt); this._updateFoes(dt);
     this.portalRing.rotation.z = this.t * 0.8;
     const k = 0.7 + 0.3 * Math.sin(this.t * 2.5); this.portal.material.uniforms.cs.value.set(k, k, k, 1);
-    if (Math.random() < dt * 6) { const p = this.g.player.pos; this.g.fx.sparkle(V(p.x + rand(-6, 6), p.y + rand(-6, 6), rand(0.3, 1)), [0.7, 0.95, 1], { n: 1, speed: 0.4, size: 0.08, grav: -1.2, life: [2, 3] }); }
+    if (Math.random() < dt * 5) { const p = this.g.player.pos; this.g.fx.sparkle(V(p.x + rand(-5, 5), p.y + rand(-5, 5), p.z + rand(-1, 2)), [0.5, 0.85, 0.95], { n: 1, speed: 0.3, size: 0.06, grav: -1, life: [2, 3] }); }
   }
   objective() {
     const left = this.chests.filter((c) => !c.opened && c.kind === 'weapon').length;
-    return left ? 'Cave maze: find the treasure at the far end' : 'Cave maze: the treasure is yours. Swim back to the portal';
+    return left ? 'Sea cave: find the treasure in the deepest chamber' : 'Sea cave: the treasure is yours. Swim back to the portal';
   }
 }
 
 // ======================================================================= dig chasm (one layer)
+// A vast bell-shaped cavern: buttressed, banded rock walls flaring out to a broken scree floor 120 m down.
+// The way down is a chain of giant glowing fungi: shelf brackets clinging to the wall, then towering caps
+// spiralling in toward the floor. Long drops hurt; vines hang between every step of the chain.
 export class Chasm extends Region {
   constructor(g, layer, seed) {
     super(g, 'chasm', 60000, 0);
     this.layer = layer; this.seed = seed;
     const R = this.R = rng(seed * 31 + layer * 977);
-    this.TOP = 46; this.lampPower = 75 + layer * 6;
-    this.rw0 = 29 + R() * 6;
-    this.plats = []; this._layout(R); this._build(R);
+    this.TOP = 120; this.CEIL = 128; this.lampPower = 90;
+    this.rTop = 44 + R() * 10; this.rBot = this.rTop * (1.35 + R() * 0.2);
+    this.ns = (seed + layer * 13) % 997;
+    this.plats = []; this.stems = [];
+    this._layout(R); this._build(R);
+    // a soft violet glow from the chasm's heart, so the walls' buttresses and banding read in the dark
+    const fk = Math.pow(0.85, layer - 1);
+    this.fill = { pos: V(this.O.x, this.O.y, this.TOP * 0.62), col: [0.55, 0.42, 0.85], k: 0.36 * fk + 0.06, flat: true };
   }
-  Rw(x, y) {
-    const a = Math.atan2(y - this.O.y, x - this.O.x);
-    return this.rw0 + 6 * vnoise(Math.cos(a) * 1.6 + 5, Math.sin(a) * 1.6 + 5, this.seed + this.layer);
+  RwA(a, z) {
+    const k = ss(-10, this.TOP, z), base = lerp(this.rBot, this.rTop, Math.pow(k, 0.7));
+    const c = Math.cos(a), s = Math.sin(a), n = this.ns;
+    return base + 13 * (vnoise(c * 1.3 + 5, s * 1.3 + 5 + z * 0.012, n) - 0.5) + 7 * (vnoise(c * 4 + 9 + z * 0.018, s * 4 + 9, n + 1) - 0.5)
+      + 2.4 * (vnoise(c * 13 + z * 0.07, s * 13, n + 2) - 0.5) + 1.3 * Math.sin(z * 0.42 + 5 * vnoise(c * 2, s * 2, n + 3));
   }
-  floorZ(x, y) { return 0.9 * vnoise((x - this.O.x) * 0.12, (y - this.O.y) * 0.12, this.layer) ; }
-  _layout(R) {
-    const O = this.O;
-    const a0 = R() * TAU, rl = this.Rw(O.x + Math.cos(a0) * 30, O.y + Math.sin(a0) * 30) - 4.6;
-    const ledge = { x: O.x + Math.cos(a0) * rl, y: O.y + Math.sin(a0) * rl, z: this.TOP - 4, r: 4.4, kind: 'ledge' };
-    this.plats.push(ledge); this.ledge = ledge;
-    let cur = ledge, dir = R() < 0.5 ? 1 : -1, guard = 0;
-    const chain = [ledge];
-    while (cur.z > 6.2 && guard++ < 40) {
-      const r2 = 2.6 + R() * 1.6, drop = 3.0 + R() * 2.4, ov = 0.9 + R() * 0.6;
-      const d = cur.r + r2 - ov;
-      const rx = cur.x - O.x, ry = cur.y - O.y, rr = Math.hypot(rx, ry);
-      let tx = -ry / rr * dir, ty = rx / rr * dir;              // around the cave
-      const want = 16 + 6 * Math.sin(chain.length * 0.9), pull = clamp((want - rr) / 10, -0.7, 0.7);
-      tx += rx / rr * pull; ty += ry / rr * pull;
-      const jit = (R() - 0.5) * 0.6, c = Math.cos(jit), s = Math.sin(jit), L = Math.hypot(tx, ty);
-      const ux = (tx * c - ty * s) / L, uy = (tx * s + ty * c) / L;
-      const z = Math.max(cur.z - drop, 3.6);
-      const nx = cur.x + ux * d, ny = cur.y + uy * d;
-      const p = { x: nx, y: ny, z, r: r2, kind: 'fungus', hue: HUES[Math.floor(R() * HUES.length)] };
-      this.plats.push(p); chain.push(p);
-      this.vines.push(this._vine(cur, p));
-      cur = p;
+  Rw(x, y, z = 60) { return this.RwA(Math.atan2(y - this.O.y, x - this.O.x), z); }
+  floorZ(x, y) {
+    const dx = x - this.O.x, dy = y - this.O.y, n = this.ns, t = Math.hypot(dx, dy) / this.RwA(Math.atan2(dy, dx), 0);
+    const ridge = Math.pow(1 - Math.abs(2 * vnoise(dx * 0.035, dy * 0.035, n + 4) - 1), 3);
+    const mounds = 14 * fbm(dx * 0.016, dy * 0.016, 4, n) - 7, bumps = 2.2 * (vnoise(dx * 0.11, dy * 0.11, n + 5) - 0.5);
+    return mounds + 8 * ridge + bumps + 22 * Math.pow(ss(0.6, 1.02, t), 1.7);
+  }
+  _clash(p, skip) {
+    for (const q of this.plats) {
+      if (q === skip) continue;
+      const d = Math.hypot(q.x - p.x, q.y - p.y);
+      if (d < q.r + p.r + 0.6 && Math.abs(q.z - p.z) < 4.2) return true;
     }
-    // last vine reaches the floor
-    const fl = { x: cur.x + (cur.x - O.x) * 0.0, y: cur.y, z: this.floorZ(cur.x, cur.y), r: 0 };
+    return false;
+  }
+  _layout(R) {
+    const O = this.O, TOP = this.TOP, hue = () => HUES[Math.floor(R() * HUES.length)];
+    const a0 = R() * TAU, zl = TOP - 5;
+    const rl = this.RwA(a0, zl) - 4.5;
+    const ledge = this.ledge = { x: O.x + Math.cos(a0) * rl, y: O.y + Math.sin(a0) * rl, z: zl, r: 6, kind: 'ledge', thick: 5 };
+    this.plats.push(ledge);
+    const chain = [ledge], dir = R() < 0.5 ? 1 : -1;
+    let cur = ledge, guard = 0;
+    // shelf fungi down the wall
+    while (cur.z > TOP * 0.46 && guard++ < 60) {
+      const r2 = 3.6 + R() * 2.6, z = cur.z - (3.2 + R() * 2.3), d = cur.r + r2 - (0.9 + R() * 1.1);
+      let ca = Math.atan2(cur.y - O.y, cur.x - O.x), step = d / Math.max(12, Math.hypot(cur.x - O.x, cur.y - O.y)), p = null;
+      for (let it = 0; it < 4; it++) {
+        const na = ca + dir * step, rc = this.RwA(na, z) - r2 * 0.25;
+        p = { x: O.x + Math.cos(na) * rc, y: O.y + Math.sin(na) * rc, z, r: r2, kind: 'bracket', hue: hue(), thick: r2 * 0.4 };
+        const got = Math.hypot(p.x - cur.x, p.y - cur.y); step *= d / Math.max(0.5, got);
+      }
+      this.plats.push(p); chain.push(p); this.vines.push(this._vine(cur, p)); cur = p;
+    }
+    // towering caps spiralling in and down to the floor
+    guard = 0;
+    while (guard++ < 80) {
+      const r2 = 4.4 + R() * 3.8, ov = 0.9 + R() * 1.3, d = cur.r + r2 - ov;
+      let p = null;
+      for (let tries = 0; tries < 8; tries++) {
+        const rx = cur.x - O.x, ry = cur.y - O.y, rr = Math.hypot(rx, ry) || 1;
+        let tx = -ry / rr * dir, ty = rx / rr * dir;
+        const want = this.RwA(Math.atan2(ry, rx), cur.z) * (0.42 + 0.14 * Math.sin(chain.length * 0.8)), pull = clamp((want - rr) / 12, -0.85, 0.85);
+        tx += rx / rr * pull; ty += ry / rr * pull;
+        const jit = (R() - 0.5) * (0.7 + tries * 0.25), c = Math.cos(jit), s = Math.sin(jit), L = Math.hypot(tx, ty);
+        const ux = (tx * c - ty * s) / L, uy = (tx * s + ty * c) / L;
+        p = { x: cur.x + ux * d, y: cur.y + uy * d, z: cur.z - (3 + R() * 2.5), r: r2, kind: 'fungus', hue: hue(), thick: 1.4 };
+        if (!this._clash(p, cur)) break;
+      }
+      if (p.z - this.floorZ(p.x, p.y) < 4.5) break;
+      this.plats.push(p); chain.push(p); this.vines.push(this._vine(cur, p)); cur = p;
+    }
+    // the last cap: a vine reaches the floor
     { const a = Math.atan2(O.y - cur.y, O.x - cur.x), vx = cur.x + Math.cos(a) * (cur.r + 0.15), vy = cur.y + Math.sin(a) * (cur.r + 0.15);
       this.vines.push({ x: vx, y: vy, z0: this.floorZ(vx, vy), z1: cur.z, top: cur, away: a }); }
     this.chain = chain;
-    // side shelves with chests (a jump away from the main path)
-    for (let k = 0; k < 2 + (this.layer > 2 ? 1 : 0); k++) {
-      const base = chain[1 + Math.floor(R() * Math.max(1, chain.length - 2))];
+    // side caps with crystal caches, a jump off the path
+    for (let k = 0; k < 3 + (this.layer > 2 ? 1 : 0); k++) {
+      const base = chain[2 + Math.floor(R() * Math.max(1, chain.length - 3))];
       if (!base) break;
-      for (let tries = 0; tries < 8; tries++) {
-        const a = R() * TAU, r2 = 1.8 + R() * 0.8, d = base.r + r2 + 1.6 + R() * 1.2;
-        const x = base.x + Math.cos(a) * d, y = base.y + Math.sin(a) * d, z = base.z - 0.5 - R() * 1.2;
-        if (Math.hypot(x - O.x, y - O.y) > this.Rw(x, y) - r2 - 1) continue;
-        if (this.plats.some((q) => q !== base && Math.hypot(q.x - x, q.y - y) < q.r + r2 + 1 && Math.abs(q.z - z) < 4)) continue;
-        const p = { x, y, z, r: r2, kind: 'shelf', hue: HUES[Math.floor(R() * HUES.length)] };
-        this.plats.push(p);
-        // a vine back up for shelves below the path
-        if (base.z - z > 1.2) this.vines.push(this._vine(base, p));
-        p.chest = true; break;
+      for (let tries = 0; tries < 10; tries++) {
+        const a = R() * TAU, r2 = 2.4 + R() * 1.2, dd = base.r + r2 + 1.2 + R() * 1.2;
+        const p = { x: base.x + Math.cos(a) * dd, y: base.y + Math.sin(a) * dd, z: base.z - 0.4 - R() * 1.2, r: r2, kind: 'fungus', hue: hue(), thick: 1, chest: true };
+        if (Math.hypot(p.x - O.x, p.y - O.y) > this.RwA(a, p.z) - r2 - 1.5 || this._clash(p, base)) continue;
+        this.plats.push(p); this.vines.push(this._vine(base, p)); break;
       }
     }
+    // wild fungi off the path: more glow in the dark, and risky shortcuts for the brave
+    for (let k = 0; k < 16; k++) {
+      const wall = k < 9, a = R() * TAU;
+      let p;
+      if (wall) { const r2 = 2.4 + R() * 3, z = 12 + R() * (TOP - 30), rc = this.RwA(a, z) - r2 * 0.25; p = { x: O.x + Math.cos(a) * rc, y: O.y + Math.sin(a) * rc, z, r: r2, kind: 'bracket', hue: hue(), thick: r2 * 0.4, wild: true }; }
+      else { const rr = Math.sqrt(R()) * this.rBot * 0.7, x = O.x + Math.cos(a) * rr, y = O.y + Math.sin(a) * rr; p = { x, y, z: this.floorZ(x, y) + 9 + R() * 40, r: 3.5 + R() * 4.5, kind: 'fungus', hue: hue(), thick: 1.4, wild: true }; }
+      if (this.plats.some((q) => Math.hypot(q.x - p.x, q.y - p.y) < q.r + p.r + 2 && Math.abs(q.z - p.z) < 9)) continue;
+      this.plats.push(p);
+    }
+    for (const p of this.plats) if (p.kind === 'fungus') this.stems.push({ x: p.x, y: p.y, r: p.r * 0.22, top: p.z - 1.6 });
   }
   _vine(up, low) {
-    const a = Math.atan2(low.y - up.y, low.x - up.x), x = up.x + Math.cos(a) * (up.r + 0.15), y = up.y + Math.sin(a) * (up.r + 0.15);
+    const a = Math.atan2(low.y - up.y, low.x - up.x), x = up.x + Math.cos(a) * (up.r - 0.3), y = up.y + Math.sin(a) * (up.r - 0.3);
     return { x, y, z0: low.z, z1: up.z, top: up, away: a };
   }
   _build(R) {
-    const g = this.g, A = g.assets, O = this.O, root = this.root, TOP = this.TOP;
-    const dk = Math.pow(0.86, this.layer - 1);
-    // walls: an inward cylinder with lumps and glowing veins
-    const SEG = 64, ROWS = 14, pos = [], col = [], idx = [];
+    const g = this.g, A = g.assets, O = this.O, root = this.root, TOP = this.TOP, ns = this.ns;
+    // walls: banded basalt with buttresses
+    const SEG = 168, ROWS = 70, z0 = -8, z1 = this.CEIL + 2, pos = [], col = [], idx = [];
     for (let r = 0; r <= ROWS; r++) for (let s = 0; s <= SEG; s++) {
-      const a = s / SEG * TAU, z = -1 + r / ROWS * (TOP + 3), cx = O.x + Math.cos(a) * 30, cy = O.y + Math.sin(a) * 30;
-      const rad = this.Rw(cx, cy) + 1.2 + 2.2 * vnoise(s * 0.6, r * 0.8, 7) + (r === 0 ? 2 : 0);
+      const a = s / SEG * TAU, z = z0 + (z1 - z0) * r / ROWS, rad = this.RwA(a, z) + 0.4;
       pos.push(O.x + Math.cos(a) * rad, O.y + Math.sin(a) * rad, z);
-      const v = vnoise(s * 0.35, r * 0.5, 9), vein = ss(0.78, 0.85, vnoise(s * 1.1, r * 1.3, 11));
-      const hue = HUES[(s + r) % HUES.length];
-      col.push(lerp(0.3, 0.46, v) + vein * hue[0] * 1.2, lerp(0.24, 0.36, v) + vein * hue[1] * 1.2, lerp(0.3, 0.44, v) + vein * hue[2] * 1.2);
+      const v = vnoise(Math.cos(a) * 6 + 3, Math.sin(a) * 6 + z * 0.05, ns + 5), band = 0.5 + 0.5 * Math.sin(z * 0.55 + v * 4);
+      const vein = ss(0.8, 0.86, vnoise(Math.cos(a) * 20 + z * 0.1, Math.sin(a) * 20, ns + 6)), h = HUES[(s * 7 + r * 3) % HUES.length];
+      col.push(0.2 + 0.13 * band + 0.08 * v + vein * h[0] * 0.5, 0.17 + 0.1 * band + 0.06 * v + vein * h[1] * 0.5, 0.22 + 0.12 * band + 0.08 * v + vein * h[2] * 0.5);
       if (r < ROWS && s < SEG) { const k = r * (SEG + 1) + s; idx.push(k, k + SEG + 1, k + 1, k + 1, k + SEG + 1, k + SEG + 2); }
     }
     const wg = new THREE.BufferGeometry();
     wg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); wg.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
     wg.setIndex(idx); wg.computeVertexNormals();
-    const wm = clayMaterial([1, 1, 1], 0.95); wm.vertexColors = true;
-    const walls = own(new THREE.Mesh(wg, wm)); walls.receiveShadow = true; root.add(walls);
-    // floor
-    const fg = new THREE.CircleGeometry(this.rw0 + 10, 48, 0, TAU);
-    const fp = fg.attributes.position, fc = [];
-    for (let i = 0; i < fp.count; i++) {
-      const x = fp.getX(i) + O.x, y = fp.getY(i) + O.y, h = this.floorZ(x, y);
-      fp.setZ(i, h); const v = vnoise(x * 0.2, y * 0.2, 4); fc.push(0.2 + 0.08 * v, 0.17 + 0.06 * v, 0.2 + 0.1 * v);
+    const walls = own(new THREE.Mesh(wg, vcMat())); walls.receiveShadow = true; walls.frustumCulled = false; root.add(walls);
+    // floor: broken ground, scree banks rising into the walls
+    const ext = this.rBot + 24, FG = 1.5, nf = Math.ceil(ext * 2 / FG) + 1, H = new Float32Array(nf * nf), fc = new Float32Array(nf * nf * 3);
+    for (let j = 0; j < nf; j++) for (let i = 0; i < nf; i++) {
+      const x = O.x - ext + i * FG, y = O.y - ext + j * FG, k = j * nf + i, h = H[k] = this.floorZ(x, y);
+      const v = vnoise(x * 0.12, y * 0.12, ns + 7) * 0.6 + vnoise(x * 0.5, y * 0.5, ns + 12) * 0.4, moss = ss(0.6, 0.8, vnoise(x * 0.05, y * 0.05, ns + 8)) * (1 - ss(4, 14, h));
+      const sl = ss(1, 6, Math.abs(h - this.floorZ(x + 2, y)) + Math.abs(h - this.floorZ(x, y + 2)));
+      fc[k * 3] = 0.12 + 0.18 * v + 0.03 * moss - 0.06 * sl; fc[k * 3 + 1] = 0.1 + 0.14 * v + 0.2 * moss - 0.05 * sl; fc[k * 3 + 2] = 0.13 + 0.16 * v + 0.17 * moss - 0.03 * sl;
     }
-    fg.setAttribute('color', new THREE.Float32BufferAttribute(fc, 3)); fg.computeVertexNormals();
-    const fm = clayMaterial([1, 1, 1], 0.95); fm.vertexColors = true;
-    const floor = own(new THREE.Mesh(fg, fm)); floor.position.set(O.x, O.y, 0); floor.receiveShadow = true; root.add(floor);
-    // ceiling with the hole you came through
+    root.add(gridMesh(nf, nf, O.x - ext, O.y - ext, FG, H, fc, null, false, vcMat()));
+    // ceiling, and the light from the hole you came through
+    const cg = new THREE.CircleGeometry(this.rTop + 30, 64, 0, TAU), cp = cg.attributes.position;
+    for (let i = 0; i < cp.count; i++) cp.setZ(i, -4 * vnoise(cp.getX(i) * 0.08, cp.getY(i) * 0.08, ns + 9));
+    cg.rotateX(Math.PI); cg.computeVertexNormals();
+    const ceil = own(new THREE.Mesh(cg, clayMaterial([0.07, 0.06, 0.08], 0.95))); ceil.position.set(O.x, O.y, this.CEIL); root.add(ceil);
     const L = this.ledge;
-    const cg = new THREE.CircleGeometry(this.rw0 + 10, 48); cg.rotateX(Math.PI);
-    const ceil = own(new THREE.Mesh(cg, clayMaterial([0.12, 0.1, 0.14], 0.95))); ceil.position.set(O.x, O.y, TOP + 0.5); root.add(ceil);
-    this.shaft = fxMesh(tubeGeo(1.4, 1.9, TOP + 0.5 - L.z, 24), [1.0, 0.85, 0.6, 0.12], 0.7, root); this.shaft.position.set(L.x, L.y, L.z);
-    this.lights.push({ pos: V(L.x, L.y, L.z + 6), col: [1, 0.85, 0.65], k: 14 * dk + 6, dist: 14 });
+    this.shaft = fxMesh(tubeGeo(1.6, 2.4, this.CEIL - L.z, 24), [1.0, 0.85, 0.6, 0.12], 0.7, root); this.shaft.position.set(L.x, L.y, L.z);
+    this.lights.push({ pos: V(L.x, L.y, L.z + 5), col: [1, 0.85, 0.65], k: 22, dist: 18 });
     // platforms
     const fb = A.box('fungus'), fw = Math.max(fb.max.x - fb.min.x, fb.max.y - fb.min.y), fh = fb.max.z - fb.min.z;
-    const stemMat = clayMaterial([0.78, 0.72, 0.62], 0.9);
+    const stemMat = clayMaterial([0.62, 0.58, 0.52], 0.9), rockMat = clayMaterial([0.2, 0.17, 0.2], 0.95);
+    const halo = HUES.map(() => [[], []]);
     for (const p of this.plats) {
+      const hi = p.hue ? HUES.indexOf(p.hue) : 0;
       if (p.kind === 'ledge') {
-        const rg = new THREE.CylinderGeometry(p.r, p.r * 0.6, 3, 18, 3).rotateX(Math.PI / 2).translate(0, 0, -1.5), rp = rg.attributes.position;
-        for (let i = 0; i < rp.count; i++) { const x = rp.getX(i), y = rp.getY(i), z = rp.getZ(i), n = 1 + 0.12 * Math.sin(x * 3.1 + y * 2.3) * (z < -0.05 ? 1 : 0.3); rp.setXYZ(i, x * n, y * n, z + (z > -0.05 ? 0.12 * Math.sin(x * 2 + y * 3) : 0)); }
-        rg.computeVertexNormals();
-        const rock = own(new THREE.Mesh(rg, clayMaterial([0.2, 0.17, 0.2], 0.95)));
-        rock.position.set(p.x, p.y, p.z); root.add(rock);
+        const m = own(new THREE.Mesh(shelfGeo(p.r, p.thick, 0.22, 3), rockMat)); m.position.set(p.x, p.y, p.z); root.add(m);
+        for (let k = 0; k < 7; k++) { const a = R() * TAU, d = p.r * (0.72 + R() * 0.2); A.make('rocks', root, [p.x + Math.cos(a) * d, p.y + Math.sin(a) * d, p.z - 0.25], rand(0, 360), 0.6 + R() * 0.8); }
         continue;
       }
-      const s = (p.r * 2) / fw * 1.05, top = fh * s;
-      const cap = glowify(A.make('fungus', root, [p.x, p.y, p.z - top], rand(0, 360), s), p.hue, p.kind === 'shelf' ? 0.9 : 0.6);
-      const stemTop = p.z - top + top * 0.45, sh = Math.max(0.5, stemTop - this.floorZ(p.x, p.y) + 0.3);
-      const stem = own(new THREE.Mesh(new THREE.CylinderGeometry(p.r * 0.18, p.r * 0.3, sh, 10).rotateX(Math.PI / 2).translate(0, 0, sh / 2), stemMat));
-      stem.position.set(p.x, p.y, stemTop - sh); root.add(stem);
-      this.lights.push({ pos: V(p.x, p.y, p.z - 1.1), col: p.hue, k: 16 * dk + 6, dist: 12 });
+      if (p.kind === 'bracket') {
+        const m = new THREE.Mesh(shelfGeo(p.r, p.thick, 0.16, hi + p.z, 0.12), clayMaterial([lerp(0.5, p.hue[0], 0.35), lerp(0.42, p.hue[1], 0.3), lerp(0.46, p.hue[2], 0.3)], 0.85));
+        own(m); m.position.set(p.x, p.y, p.z); m.rotation.z = R() * TAU;
+        m.material.emissive = new THREE.Color(p.hue[0] * 0.12, p.hue[1] * 0.12, p.hue[2] * 0.12); root.add(m);
+        const gill = fxMesh(ringGeo(p.r * 0.3, p.r * 0.95, 40), [p.hue[0] * 1.6, p.hue[1] * 1.6, p.hue[2] * 1.6, 0.85], 0.6, root);
+        gill.position.set(p.x, p.y, p.z - p.thick * 0.35);
+        halo[hi][0].push([p.x, p.y, p.z - p.thick * 0.6]); halo[hi][1].push(p.r * 1.5);
+      } else {
+        const s = (p.r * 2) / fw * 1.05, top = fh * s;
+        glowify(A.make('fungus', root, [p.x, p.y, p.z - top], rand(0, 360), s), p.hue, p.chest ? 0.55 : 0.34);
+        const stemTop = p.z - top * 0.5, fz = this.floorZ(p.x, p.y) - 1, sh = Math.max(0.5, stemTop - fz), sr = p.r * 0.22;
+        const sg = new THREE.CylinderGeometry(sr * 0.85, sr * 1.35, sh, 14, Math.max(2, Math.ceil(sh / 3))).rotateX(Math.PI / 2).translate(0, 0, sh / 2), sp = sg.attributes.position;
+        for (let i = 0; i < sp.count; i++) { const x = sp.getX(i), y = sp.getY(i), z = sp.getZ(i), w = 1 + 0.16 * Math.sin(z * 0.5 + x * 2) + 0.1 * Math.sin(z * 1.7); sp.setXYZ(i, x * w + Math.sin(z * 0.09 + p.x) * sr * 0.6, y * w + Math.cos(z * 0.07 + p.y) * sr * 0.6, z); }
+        sg.computeVertexNormals();
+        const stem = own(new THREE.Mesh(sg, stemMat)); stem.position.set(p.x, p.y, fz); root.add(stem);
+        halo[hi][0].push([p.x, p.y, p.z - top * 0.55]); halo[hi][1].push(p.r * 1.7);
+      }
+      if (!p.wild) this.lights.push({ pos: V(p.x, p.y, p.z - 1.6), col: p.hue, k: 34, dist: 26 });
       if (p.chest) this._chest(p.x, p.y, p.z, 'gems', `chasm:${this.seed}:${this.layer}:${this.plats.indexOf(p)}`);
     }
     // vines
@@ -352,51 +506,72 @@ export class Chasm extends Region {
       const n = Math.max(1, Math.ceil((v.z1 - v.z0) / 2.4)), seg = (v.z1 - v.z0 + 0.3) / n;
       for (let k = 0; k < n; k++) { const o = A.make('vine', root, [v.x, v.y, v.z0 + k * seg], rand(0, 360), 1); o.scale.set(1.1, 1.1, seg / vh * 1.05); }
     }
-    // crystals and stalagmites on the floor, spores in the air
-    for (let k = 0; k < 26; k++) {
-      const a = R() * TAU, r = Math.sqrt(R()) * (this.rw0 - 3), x = O.x + Math.cos(a) * r, y = O.y + Math.sin(a) * r;
-      if (this.plats.some((p) => Math.hypot(p.x - x, p.y - y) < p.r * 0.4 + 1.5)) continue;
-      if (k % 3 === 0) { const hue = HUES[k % HUES.length]; glowify(A.make('crystal', root, [x, y, this.floorZ(x, y) - 0.1], rand(0, 360), 1.2 + R() * 2.2), hue, 1.2); this.lights.push({ pos: V(x, y, 2), col: hue, k: 18 * dk + 6, dist: 10 }); }
-      else A.make('stalag', root, [x, y, this.floorZ(x, y) - 0.2], rand(0, 360), 1.2 + R() * 2.5);
+    // the floor: crystal outcrops, rock spires, carpets of small glowing caps
+    for (let k = 0; k < 150; k++) {
+      const a = R() * TAU, r = Math.sqrt(R()) * (this.rBot - 6), x = O.x + Math.cos(a) * r, y = O.y + Math.sin(a) * r, z = this.floorZ(x, y);
+      if (this.stems.some((s) => Math.hypot(s.x - x, s.y - y) < s.r + 2)) continue;
+      const roll = k % 5, hue = HUES[k % HUES.length], hi = k % HUES.length;
+      if (roll === 0) { glowify(A.make('crystal', root, [x, y, z - 0.3], rand(0, 360), 2.4 + R() * 4), hue, 1.3); halo[hi][0].push([x, y, z + 2]); halo[hi][1].push(4); }
+      else if (roll === 1) A.make('stalag', root, [x, y, z - 0.5], rand(0, 360), 2.5 + R() * 6);
+      else if (roll === 2) A.make('rocks', root, [x, y, z - 0.6], rand(0, 360), 2 + R() * 3.5);
+      else { for (let c = 0; c < 4; c++) { const fx = x + (R() - 0.5) * 4, fy = y + (R() - 0.5) * 4; glowify(A.make('fungus', root, [fx, fy, this.floorZ(fx, fy) - 0.1], rand(0, 360), 0.8 + R() * 1.6), hue, 0.9); } halo[hi][0].push([x, y, z + 1]); halo[hi][1].push(3); }
     }
+    // stalactites hang from the roof
+    for (let k = 0; k < 26; k++) { const a = R() * TAU, r = Math.sqrt(R()) * this.rTop * 0.9, s = A.make('stalag', root, [O.x + Math.cos(a) * r, O.y + Math.sin(a) * r, this.CEIL + 1], rand(0, 360), 4 + R() * 8); s.rotation.x = Math.PI; }
+    // glowing lichen on the walls: traces the size of the place in the dark
+    const lich = [[], [], []], ls = [[], [], []];
+    for (let k = 0; k < 1500; k++) {
+      const a = R() * TAU, z = R() * TOP, h = k % 3;
+      if (vnoise(Math.cos(a) * 5 + 2, Math.sin(a) * 5 + z * 0.06, ns + 11) < 0.5) continue;
+      const rr = this.RwA(a, z) - 0.2; lich[h].push([O.x + Math.cos(a) * rr, O.y + Math.sin(a) * rr, z]); ls[h].push(0.12 + R() * 0.35);
+    }
+    glowCloud(root, lich[0], ls[0], [0.3, 1.2, 1.3, 0.75]); glowCloud(root, lich[1], ls[1], [0.8, 0.4, 1.5, 0.75]); glowCloud(root, lich[2], ls[2], [0.4, 1.2, 0.55, 0.6]);
+    HUES.forEach((h, i) => glowCloud(root, halo[i][0], halo[i][1], [h[0] * 0.5, h[1] * 0.5, h[2] * 0.5, 0.45]));
     const pts = [], seeds = [];
-    for (let k = 0; k < 420; k++) { const a = R() * TAU, r = Math.sqrt(R()) * (this.rw0 - 2); pts.push([O.x + Math.cos(a) * r, O.y + Math.sin(a) * r, R() * TOP]); seeds.push([R(), 0.06 + R() * 0.08]); }
-    this.spores = own(new THREE.Mesh(spriteGeometry(pts, seeds), glowMaterial(1.4)));
+    for (let k = 0; k < 1600; k++) { const a = R() * TAU, r = Math.sqrt(R()) * (this.rBot - 4), z = R() * TOP; pts.push([O.x + Math.cos(a) * r, O.y + Math.sin(a) * r, z]); seeds.push([R(), 0.06 + R() * 0.1]); }
+    this.spores = own(new THREE.Mesh(spriteGeometry(pts, seeds), glowMaterial(1.8)));
     this.spores.frustumCulled = false; this.spores.renderOrder = 20;
     this.spores.material.uniforms.tint.value.set(0.5, 1.2, 1.1, 0.55); root.add(this.spores);
     // dwellers
-    for (let k = 0; k < 2 + this.layer; k++) {
-      const a = R() * TAU, r = 6 + R() * 18;
-      this.foes.push(new Foe(g, 'bat', O.x + Math.cos(a) * r, O.y + Math.sin(a) * r, 8 + R() * 25, 'region'));
+    for (let k = 0; k < 3 + this.layer; k++) {
+      const a = R() * TAU, r = 8 + R() * this.rTop * 0.6;
+      this.foes.push(new Foe(g, 'bat', O.x + Math.cos(a) * r, O.y + Math.sin(a) * r, 14 + R() * (TOP - 30), 'region'));
     }
-    for (let k = 0; k < 1 + Math.floor(this.layer / 2); k++) {
-      const a = R() * TAU, r = 4 + R() * 16, x = O.x + Math.cos(a) * r, y = O.y + Math.sin(a) * r;
+    for (let k = 0; k < 2 + Math.floor(this.layer / 2); k++) {
+      const a = R() * TAU, r = 4 + R() * this.rBot * 0.5, x = O.x + Math.cos(a) * r, y = O.y + Math.sin(a) * r;
       this.foes.push(new Foe(g, 'beetle', x, y, this.floorZ(x, y), 'region'));
     }
   }
   spawn() { const L = this.ledge, a = Math.atan2(this.O.y - L.y, this.O.x - L.x); return { x: L.x + Math.cos(a) * 1.0, y: L.y + Math.sin(a) * 1.0, z: L.z + 0.05, h: Math.atan2(-Math.cos(a), Math.sin(a)) / RAD }; }
-  ambient() { const k = Math.pow(0.85, this.layer - 1); return [0.17 * k + 0.02, 0.14 * k + 0.018, 0.22 * k + 0.03]; }
-  fogColor() { const k = Math.pow(0.8, this.layer - 1); return [0.03 * k, 0.022 * k, 0.05 * k]; }
-  fogDensity() { return 0.018 + 0.004 * Math.min(this.layer, 10); }
+  ambient() { const k = Math.pow(0.86, this.layer - 1); return [0.07 * k + 0.012, 0.058 * k + 0.01, 0.1 * k + 0.016]; }
+  fogColor() { const k = Math.pow(0.82, this.layer - 1); return [0.028 * k + 0.004, 0.02 * k + 0.003, 0.05 * k + 0.006]; }
+  fogDensity() { return 0.0105 + 0.0012 * Math.min(this.layer, 10); }
   ground(x, y, z) {
     let best = this.floorZ(x, y);
     for (const p of this.plats) if (p.z <= z + 0.65 && p.z > best && Math.hypot(x - p.x, y - p.y) < p.r) best = p.z;
     return best;
   }
   ceil(x, y, z) {
-    let best = this.TOP;
-    for (const p of this.plats) { const b = p.z - (p.kind === 'ledge' ? 3 : 0.9); if (b > z + 0.1 && b < best && Math.hypot(x - p.x, y - p.y) < p.r * 0.92) best = b; }
+    let best = this.CEIL;
+    for (const p of this.plats) { const b = p.z - p.thick; if (b > z + 0.1 && b < best && Math.hypot(x - p.x, y - p.y) < p.r * 0.92) best = b; }
     return best;
   }
   push(x, y, z, rad) {
-    const dx = x - this.O.x, dy = y - this.O.y, r = Math.hypot(dx, dy), lim = this.Rw(x, y) - rad - 0.4;
+    for (const s of this.stems) {
+      if (z > s.top) continue;
+      const dx = x - s.x, dy = y - s.y, d = Math.hypot(dx, dy), lim = s.r + rad;
+      if (d < lim && d > 1e-4) { x = s.x + dx / d * lim; y = s.y + dy / d * lim; }
+    }
+    const dx = x - this.O.x, dy = y - this.O.y, r = Math.hypot(dx, dy), lim = this.RwA(Math.atan2(dy, dx), z + 1) - rad - 0.3;
     if (r > lim) { x = this.O.x + dx / r * lim; y = this.O.y + dy / r * lim; }
     return [x, y];
   }
   solid(x, y, z) {
-    if (z < this.floorZ(x, y) + 0.2 || z > this.TOP) return true;
-    if (Math.hypot(x - this.O.x, y - this.O.y) > this.Rw(x, y) + 0.5) return true;
-    for (const p of this.plats) if (z < p.z + 0.1 && z > p.z - 0.9 && Math.hypot(x - p.x, y - p.y) < p.r) return true;
+    if (z < this.floorZ(x, y) + 0.2 || z > this.CEIL) return true;
+    const dx = x - this.O.x, dy = y - this.O.y;
+    if (Math.hypot(dx, dy) > this.RwA(Math.atan2(dy, dx), z) + 0.3) return true;
+    for (const p of this.plats) if (z < p.z + 0.1 && z > p.z - p.thick && Math.hypot(x - p.x, y - p.y) < p.r * 0.9) return true;
+    for (const s of this.stems) if (z < s.top && Math.hypot(x - s.x, y - s.y) < s.r) return true;
     return false;
   }
   vineNear(p, rad = 0.85) {
@@ -413,5 +588,5 @@ export class Chasm extends Region {
     this.spores.material.uniforms.env_time.value = this.t;
     const k = 0.25 + 0.1 * Math.sin(this.t * 1.7); this.shaft.material.uniforms.cs.value.set(1, 1, 1, k * 1.2);
   }
-  objective() { return this.onFloorHint ? '' : `Chasm layer ${this.layer}  ·  ${this.g.items.has('shovel') ? 'reach the bottom and dig deeper, or climb back up' : 'find a way down'}`; }
+  objective() { return `Chasm layer ${this.layer}  ·  ${this.g.items.has('shovel') ? 'descend the glowing caps to the floor and dig deeper, or climb back up' : 'find a way down'}`; }
 }

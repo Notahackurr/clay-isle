@@ -410,7 +410,7 @@ export class HUD {
     c.fillStyle = '#fff4dc'; c.strokeStyle = '#1a0f1e'; c.lineWidth = 2;
     c.beginPath(); c.moveTo(0, -9); c.lineTo(6, 6); c.lineTo(0, 3); c.lineTo(-6, 6); c.closePath(); c.fill(); c.stroke();
     c.restore();
-    c.fillStyle = '#fff4dc'; c.font = 'bold 11px sans-serif'; c.textAlign = 'center';
+    c.fillStyle = '#fff4dc'; c.font = '600 12px "Alegreya Sans", sans-serif'; c.textAlign = 'center';
     c.fillText(g.depthLabel(), S / 2, S - 8);
   }
 }

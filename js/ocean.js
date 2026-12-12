@@ -1,0 +1,315 @@
+// The open sea: terrain chunks streamed around the camera beyond the authored island (land lobes and
+// a seabed that keeps falling away), seabed kelp and stones, fish schools, glowing cave mouths that lead
+// into underwater mazes, and in the far dark only red eyes and a low rumble.
+import * as THREE from 'three';
+import { C, SEA, TER, height, seabed, darkness, hash2, vnoise, ss, clamp, lerp, rand, CLOCK } from './core.js';
+import { fxMesh, ringGeo, tubeGeo } from './fx.js';
+
+const CH = 32;
+const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
+export const CAVE_CELL = 150;
+
+// terrain colour by height and slope (linear rgb), shared with the merged island grid
+export function colorAt(P, x, y, h, nz, out) {
+  let r, g, b;
+  if (h < -0.4) {
+    const k = ss(-0.4, -30, h), w = ss(0.55, 0.8, vnoise(x * 0.05, y * 0.05, 9)) * ss(-1, -4, h);
+    r = lerp(P.sand[0] * 0.8, P.mud[0], k); g = lerp(P.sand[1] * 0.8, P.mud[1], k); b = lerp(P.sand[2] * 0.8, P.mud[2], k);
+    r = lerp(r, P.weed[0], w * 0.6); g = lerp(g, P.weed[1], w * 0.6); b = lerp(b, P.weed[2], w * 0.6);
+  } else if (h < 1.0 + vnoise(x * 0.3, y * 0.3, 4) * 0.45) [r, g, b] = P.sand;
+  else {
+    const n = vnoise(x * 0.07, y * 0.07, 3);
+    r = lerp(P.grass[0], P.grass2[0], n); g = lerp(P.grass[1], P.grass2[1], n); b = lerp(P.grass[2], P.grass2[2], n);
+  }
+  if (h > -2) { const k = ss(0.82, 0.62, nz); r = lerp(r, P.rock[0], k); g = lerp(g, P.rock[1], k); b = lerp(b, P.rock[2], k); }
+  out[0] = r; out[1] = g; out[2] = b;
+  return out;
+}
+
+export function caveAt(i, j) {
+  const h = hash2(i, j, 71);
+  if (h > 0.72) return null;
+  const x = (i + 0.2 + 0.6 * hash2(i, j, 72)) * CAVE_CELL, y = (j + 0.2 + 0.6 * hash2(i, j, 73)) * CAVE_CELL;
+  const r = Math.hypot(x, y);
+  if (r < 125 || r > SEA.BOTTOMLESS_R - 80) return null;
+  const z = seabed(x, y);
+  if (z > -7) return null;
+  return { i, j, x, y, z, seed: (Math.imul(i, 73856093) ^ Math.imul(j, 19349663)) >>> 0 };
+}
+
+export class Ocean {
+  constructor(game, mat, pal) {
+    this.g = game; this.mat = mat; this.pal = pal;
+    this.chunks = new Map(); this.root = new THREE.Group(); game.W.add(this.root);
+    this.D = 0; this.dark = 0;
+    const A = game.assets;
+    // seabed decor: one instanced set for all live chunks, rebuilt when the chunk set changes
+    this.decor = {};
+    for (const [name, cap] of [['kelp', 260], ['rocks', 200], ['crystal', 60]]) {
+      const parts = A.parts(name);
+      const ims = parts.map((p) => {
+        const im = new THREE.InstancedMesh(p.geo, p.mat, cap); im.count = 0; im.castShadow = false; im.receiveShadow = true;
+        im.frustumCulled = false; this.root.add(im); return im;
+      });
+      this.decor[name] = { parts, ims, cap };
+    }
+    this.decorDirty = false;
+    this._fish(); this._eyes();
+    this.caves = new Map();
+    this._m = new THREE.Matrix4(); this._q = new THREE.Quaternion(); this._s = V(); this._p = V(); this._e = new THREE.Euler();
+  }
+
+  // ---------------------------------------------------------------- terrain chunks
+  _key(kx, ky) { return kx * 65536 + ky; }
+  _inGrid(kx, ky) { return kx >= 0 && kx <= 6 && ky >= 0 && ky <= 6; }
+  _build(kx, ky) {
+    const x0 = TER.x0 + kx * CH, y0 = TER.x0 + ky * CH;
+    const rc = Math.hypot(x0 + CH / 2, y0 + CH / 2);
+    const st = rc < 420 ? 1 : 2, n = CH / st + 1;
+    const nv = n * n + 4 * n;
+    const pos = new Float32Array(nv * 3), nrm = new Float32Array(nv * 3), col = new Float32Array(nv * 3), uv = new Float32Array(nv * 2);
+    const c3 = [0, 0, 0];
+    let zmin = 1e9, zmax = -1e9;
+    const H = (x, y) => Math.max(-900, height(x, y));
+    const put = (k, x, y, z, nx, ny, nz, c) => {
+      pos[k * 3] = x; pos[k * 3 + 1] = y; pos[k * 3 + 2] = z;
+      nrm[k * 3] = nx; nrm[k * 3 + 1] = ny; nrm[k * 3 + 2] = nz;
+      col[k * 3] = c[0]; col[k * 3 + 1] = c[1]; col[k * 3 + 2] = c[2];
+      uv[k * 2] = x / 6; uv[k * 2 + 1] = y / 6;
+    };
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+      const x = x0 + j * st, y = y0 + i * st, z = H(x, y);
+      const gx = H(x + 0.6, y) - H(x - 0.6, y), gy = H(x, y + 0.6) - H(x, y - 0.6);
+      const L = Math.hypot(gx, gy, 1.2), nx = -gx / L, ny = -gy / L, nz = 1.2 / L;
+      put(i * n + j, x, y, z, nx, ny, nz, colorAt(this.pal, x, y, z, nz, c3));
+      zmin = Math.min(zmin, z); zmax = Math.max(zmax, z);
+    }
+    const idx = [];
+    for (let i = 0; i < n - 1; i++) for (let j = 0; j < n - 1; j++) {
+      const a = i * n + j, b = a + 1, c = a + n, d = c + 1;
+      idx.push(a, b, d, a, d, c);
+    }
+    // skirts hide cracks where neighbouring chunks differ in resolution
+    const edges = [[0, 1, 0], [n * (n - 1), 1, 1], [0, n, 2], [n - 1, n, 3]];
+    let k = n * n;
+    for (const [s0, step, side] of edges) {
+      const base = k;
+      for (let t = 0; t < n; t++, k++) {
+        const v = s0 + t * step;
+        put(k, pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2] - 2.5, nrm[v * 3], nrm[v * 3 + 1], nrm[v * 3 + 2], [col[v * 3], col[v * 3 + 1], col[v * 3 + 2]]);
+      }
+      for (let t = 0; t < n - 1; t++) {
+        const a = s0 + t * step, b = s0 + (t + 1) * step, c = base + t, d = base + t + 1;
+        if (side === 0 || side === 3) idx.push(a, c, b, b, c, d); else idx.push(a, b, c, b, d, c);
+      }
+    }
+    zmin -= 2.5;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    g.setIndex(idx);
+    const box = new THREE.Box3(V(x0, y0, zmin), V(x0 + CH, y0 + CH, zmax));
+    g.boundingBox = box; g.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
+    const m = new THREE.Mesh(g, this.mat);
+    m.receiveShadow = true; m.castShadow = false;
+    this.root.add(m);
+    // decor placements (deterministic per chunk)
+    const items = [];
+    const nk = Math.floor(hash2(kx, ky, 31) * 14);
+    for (let t = 0; t < nk + 10; t++) {
+      const x = x0 + hash2(kx * 97 + t, ky, 32) * CH, y = y0 + hash2(kx, ky * 97 + t, 33) * CH, z = height(x, y);
+      if (z > -1.8 || z < -300) continue;
+      const kind = t < nk ? 'kelp' : hash2(t, kx + ky, 34) < 0.75 ? 'rocks' : (z < -14 ? 'crystal' : 'rocks');
+      if (t >= nk && hash2(t, kx * 3 + ky, 35) < 0.45) continue;
+      const s = kind === 'kelp' ? 1.4 + hash2(t, kx, 36) * 2.2 : kind === 'rocks' ? 1.2 + hash2(t, ky, 37) * 2.6 : 1.0 + hash2(t, ky, 38) * 1.6;
+      items.push([kind, x, y, z - 0.15, hash2(t, kx * ky, 39) * 360, s]);
+    }
+    return { kx, ky, mesh: m, items, d: rc };
+  }
+  _dispose(ch) { ch.mesh.removeFromParent(); ch.mesh.geometry.dispose(); }
+  // only what is near the camera: the water fog hides the rest (and from above the surface, more so)
+  _rebuildDecor(cam) {
+    this.decorDirty = false;
+    const c = cam || this._decorAt || V();
+    this._decorAt = c.clone();
+    const cnt = {}, RAD = Math.PI / 180, under = this.g.camUnder;
+    const lim = { kelp: under ? 52 : 34, rocks: under ? 62 : 42, crystal: 80 };
+    for (const k in this.decor) cnt[k] = 0;
+    const list = [];
+    for (const ch of this.chunks.values()) for (const it of ch.items) {
+      const d = Math.hypot(it[1] - c.x, it[2] - c.y);
+      if (d < lim[it[0]]) list.push([d, it]);
+    }
+    list.sort((a, b) => a[0] - b[0]);
+    for (const [, [kind, x, y, z, h, s]] of list) {
+      const D = this.decor[kind];
+      if (cnt[kind] >= D.cap) continue;
+      this._e.set(0, 0, h * RAD); this._q.setFromEuler(this._e);
+      this._m.compose(this._p.set(x, y, z), this._q, this._s.set(s, s, s * (kind === 'kelp' ? 1.3 : 1)));
+      const t = new THREE.Matrix4();
+      D.parts.forEach((p, j) => D.ims[j].setMatrixAt(cnt[kind], t.multiplyMatrices(this._m, p.local)));
+      cnt[kind]++;
+    }
+    for (const k in this.decor) for (const im of this.decor[k].ims) { im.count = cnt[k]; im.instanceMatrix.needsUpdate = true; }
+  }
+  stream(cam, budget = 2, R = 170) {
+    if (this.g.region) return;
+    const ck = Math.floor((cam.x - TER.x0) / CH), cj = Math.floor((cam.y - TER.x0) / CH), rr = Math.ceil(R / CH);
+    const want = [];
+    for (let a = -rr; a <= rr; a++) for (let b = -rr; b <= rr; b++) {
+      const kx = ck + a, ky = cj + b;
+      if (this._inGrid(kx, ky)) continue;
+      const cx = TER.x0 + (kx + 0.5) * CH, cy = TER.x0 + (ky + 0.5) * CH;
+      const d = Math.hypot(cx - cam.x, cy - cam.y);
+      if (d > R + 23) continue;
+      if (Math.hypot(cx, cy) - 23 > SEA.BOTTOMLESS_R + 40) continue;
+      const key = this._key(kx, ky);
+      if (!this.chunks.has(key)) want.push([d, kx, ky, key]);
+    }
+    want.sort((a, b) => a[0] - b[0]);
+    for (let i = 0; i < Math.min(budget, want.length); i++) { const [, kx, ky, key] = want[i]; this.chunks.set(key, this._build(kx, ky)); this.decorDirty = true; }
+    for (const [key, ch] of this.chunks) {
+      const cx = TER.x0 + (ch.kx + 0.5) * CH, cy = TER.x0 + (ch.ky + 0.5) * CH;
+      if (Math.hypot(cx - cam.x, cy - cam.y) > R + 70) { this._dispose(ch); this.chunks.delete(key); this.decorDirty = true; }
+    }
+    const moved = !this._decorAt || Math.hypot(cam.x - this._decorAt.x, cam.y - this._decorAt.y) > 6 || this._decorUnder !== this.g.camUnder;
+    if (this.decorDirty || moved) { this._decorUnder = this.g.camUnder; this._rebuildDecor(cam); }
+  }
+  clearAll() { for (const ch of this.chunks.values()) this._dispose(ch); this.chunks.clear(); this.decorDirty = true; }
+
+  // ---------------------------------------------------------------- fish schools
+  _fish() {
+    const parts = this.g.assets.parts('fish');
+    this.schools = [];
+    for (let s = 0; s < 5; s++) {
+      const n = 9;
+      const ims = parts.map((p) => { const im = new THREE.InstancedMesh(p.geo, p.mat, n); im.frustumCulled = false; im.castShadow = false; this.root.add(im); return im; });
+      const fish = Array.from({ length: n }, (_, i) => ({ ox: rand(-2.5, 2.5), oy: rand(-2.5, 2.5), oz: rand(-1.2, 1.2), ph: rand(0, 6.28), s: rand(0.32, 0.5) }));
+      this.schools.push({ ims, fish, parts, c: V(1e5, 0, -5), v: V(), t: rand(0, 10), on: false });
+    }
+  }
+  _updateFish(dt, p, underwater) {
+    const g = this.g, deep = this.D;
+    for (const [si, sc] of this.schools.entries()) {
+      const wantOn = underwater && deep < 0.75 && !g.region;
+      if (!wantOn) { if (sc.on) { sc.on = false; for (const im of sc.ims) im.visible = false; } continue; }
+      if (!sc.on || sc.c.distanceTo(p) > 55) {
+        // respawn ahead of the player somewhere in open water
+        const a = rand(0, Math.PI * 2), d = rand(12, 30);
+        const x = p.x + Math.cos(a) * d, y = p.y + Math.sin(a) * d, gz = g.ground(x, y, 0), wz = g.waterZ(x, y);
+        if (wz - gz < 3) continue;
+        sc.c.set(x, y, clamp(p.z + rand(-3, 3), gz + 1.5, wz - 1.2)); sc.on = true;
+        for (const im of sc.ims) im.visible = true;
+      }
+      sc.t += dt;
+      const ang = sc.t * 0.35 + si * 1.3;
+      const tgt = V(Math.cos(ang), Math.sin(ang * 0.8), 0).multiplyScalar(2.4);
+      const away = sc.c.clone().sub(p); const dd = away.length();
+      if (dd < 5) tgt.add(away.normalize().multiplyScalar(4));
+      sc.v.lerp(tgt, 1 - Math.exp(-dt * 1.5));
+      sc.c.addScaledVector(sc.v, dt);
+      const gz = g.ground(sc.c.x, sc.c.y, sc.c.z), wz = g.waterZ(sc.c.x, sc.c.y);
+      sc.c.z = clamp(sc.c.z, gz + 1.2, wz - 0.8);
+      if (!CLOCK.charTick && CLOCK.enabled) continue;
+      const yaw = Math.atan2(sc.v.y, sc.v.x);
+      sc.fish.forEach((f, i) => {
+        const w = sc.t * 3 + f.ph;
+        this._p.set(sc.c.x + f.ox + Math.sin(w * 0.4) * 0.6, sc.c.y + f.oy + Math.cos(w * 0.33) * 0.6, sc.c.z + f.oz + Math.sin(w * 0.5) * 0.3);
+        this._e.set(0, 0, yaw + Math.sin(w * 2.2) * 0.25); this._q.setFromEuler(this._e);
+        this._m.compose(this._p, this._q, this._s.setScalar(f.s));
+        const t = new THREE.Matrix4();
+        sc.parts.forEach((pp, j) => sc.ims[j].setMatrixAt(i, t.multiplyMatrices(this._m, pp.local)));
+      });
+      for (const im of sc.ims) im.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  // ---------------------------------------------------------------- red eyes in the deep dark
+  _eyes() {
+    const m = new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 0.25, 0.12), fog: false, toneMapped: false });
+    const geo = new THREE.SphereGeometry(0.16, 8, 6);
+    this.eyes = [];
+    for (let i = 0; i < 18; i++) {
+      const grp = new THREE.Group();
+      const a = new THREE.Mesh(geo, m), b = new THREE.Mesh(geo, m);
+      a.position.x = -0.32; b.position.x = 0.32; grp.add(a, b);
+      grp.visible = false; this.root.add(grp);
+      this.eyes.push({ grp, t: rand(0, 8), life: 0, blink: rand(2, 5) });
+    }
+  }
+  _updateEyes(dt, p, cam) {
+    const D = this.dark, want = D < 0.62 ? 0 : Math.round(ss(0.62, 1, D) * this.eyes.length);
+    this.eyes.forEach((e, i) => {
+      if (i >= want) { e.grp.visible = false; e.life = 0; return; }
+      e.t += dt; e.life -= dt;
+      if (e.life <= 0) {
+        const a = rand(0, Math.PI * 2), d = rand(14, 42) * (1.15 - 0.4 * D);
+        e.grp.position.set(p.x + Math.cos(a) * d, p.y + Math.sin(a) * d, p.z + rand(-8, 6));
+        e.life = rand(4, 11); e.vel = V(rand(-0.4, 0.4), rand(-0.4, 0.4), rand(-0.15, 0.15));
+        e.grp.scale.setScalar(rand(0.8, 1.6));
+      }
+      e.grp.position.addScaledVector(e.vel, dt);
+      e.grp.lookAt(cam);   // facing the viewer (island space group; lookAt aligns +Z)
+      const bl = (e.t % e.blink) < 0.14 ? 0.08 : 1, fade = ss(0, 1, e.life) * ss(0, 1.2, 11 - e.life);
+      e.grp.scale.y = e.grp.scale.x * bl * Math.max(0.05, fade);
+      e.grp.visible = true;
+    });
+  }
+
+  // ---------------------------------------------------------------- cave mouths
+  _caveMesh(c) {
+    const g = this.g, root = new THREE.Group();
+    root.position.set(c.x, c.y, c.z);
+    const A = g.assets;
+    for (let k = 0; k < 7; k++) {
+      const a = k / 7 * Math.PI * 2 + 0.3, s = 1.6 + hash2(c.i + k, c.j, 81) * 1.4;
+      const n = A.make(k % 2 ? 'stalag' : 'rocks', root, [Math.cos(a) * 3.6, Math.sin(a) * 3.6, -0.3], a * 57.3, s);
+      if (k % 2) n.scale.z *= 1.6;
+    }
+    const portal = fxMesh(ringGeo(0, 2.3, 40), [0.2, 1.2, 1.6, 0.85], 0.8, root);
+    portal.position.z = 0.15;
+    const ring = fxMesh(ringGeo(2.0, 2.6, 48), [0.5, 2.6, 2.8, 1], 0.5, root);
+    ring.position.z = 0.2;
+    const beam = fxMesh(tubeGeo(1.4, 2.4, Math.max(4, C.WATER_Z - c.z), 24), [0.35, 1.2, 1.4, 0.22], 0.7, root);
+    const cr = A.make('crystal', root, [0, 3.9, 0], 0, 1.3);
+    root.userData = { portal, ring, beam };
+    this.root.add(root);
+    return root;
+  }
+  _updateCaves(p) {
+    const ci = Math.floor(p.x / CAVE_CELL), cj = Math.floor(p.y / CAVE_CELL), live = new Set();
+    for (let a = -2; a <= 2; a++) for (let b = -2; b <= 2; b++) {
+      const c = caveAt(ci + a, cj + b); if (!c) continue;
+      const key = c.i + ',' + c.j; live.add(key);
+      if (!this.caves.has(key)) { c.mesh = this._caveMesh(c); this.caves.set(key, c); }
+    }
+    for (const [key, c] of this.caves) if (!live.has(key)) { c.mesh.removeFromParent(); this.caves.delete(key); }
+    const t = CLOCK.envTime;
+    for (const c of this.caves.values()) {
+      const u = c.mesh.userData, k = 0.75 + 0.25 * Math.sin(t * 2 + c.i);
+      u.portal.material.uniforms.cs.value.set(k, k, k, 1); u.ring.rotation.z = t * 0.6;
+      u.beam.visible = !this.g.region;
+    }
+  }
+  nearCave(p, rad = 3.2) {
+    for (const c of this.caves.values()) if (Math.hypot(p.x - c.x, p.y - c.y) < rad && Math.abs(p.z - c.z) < 3.5) return c;
+    return null;
+  }
+  cavesNear(p, R) { const out = []; for (const c of this.caves.values()) if (Math.hypot(p.x - c.x, p.y - c.y) < R) out.push(c); return out; }
+
+  update(dt) {
+    const g = this.g, p = g.player ? g.player.pos : V(0, 70, 2), cam = g.camPanda();
+    this.root.visible = !g.region;
+    if (g.region) return;
+    this.stream(cam, g.frames < 5 ? 200 : 2);
+    this.D = darkness(p.x, p.y);
+    this.dark = damp1(this.dark, this.D, 0.6, dt);
+    this._updateFish(dt, p, g.camUnder);
+    this._updateEyes(dt, p, g.camera.position);
+    this._updateCaves(p);
+    g.audio.setRumble?.(ss(0.45, 1, this.dark));
+  }
+}
+const damp1 = (cur, tgt, rate, dt) => tgt + (cur - tgt) * Math.exp(-rate * dt);

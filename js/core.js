@@ -94,19 +94,98 @@ export const CLOCK = {
   },
 };
 
+// ---------------------------------------------------------------- procedural noise (deterministic)
+export function hash2(x, y, s = 0) {
+  let h = (Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) + Math.imul(s | 0, 1442695041)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+export function vnoise(x, y, s = 0) {
+  const xi = Math.floor(x), yi = Math.floor(y), fx = x - xi, fy = y - yi;
+  const u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
+  const a = hash2(xi, yi, s), b = hash2(xi + 1, yi, s), c = hash2(xi, yi + 1, s), d = hash2(xi + 1, yi + 1, s);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+export function fbm(x, y, oct = 4, s = 0) {
+  let a = 0.5, t = 0, f = 1, n = 0;
+  for (let i = 0; i < oct; i++) { t += a * vnoise(x * f, y * f, s + i * 17); n += a; f *= 2.03; a *= 0.5; }
+  return t / n;
+}
+// seeded generator for level builds
+export function rng(seed) { let s = (seed >>> 0) || 1; return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; }; }
+
+// ---------------------------------------------------------------- the open sea and the land beyond the old coast
+// The island grew: land lobes reach out west, south and east (the northern wreck beach stays open sea),
+// and past them the seabed falls away, 10% darker every hundred yards, until it has no bottom at all.
+export const SEA = { YARD100: 91.44, DARK_R0: 165, LAND_MAX: 175 };
+SEA.BOTTOMLESS_R = SEA.DARK_R0 + SEA.YARD100 * 10;
+export function lobeR(x, y) {
+  const r = Math.hypot(x, y) || 1, cx = x / r, cy = y / r;
+  const open = ss(0.25, 0.65, 1 - cy);                    // 0 facing north (+y), 1 elsewhere
+  const n = vnoise(cx * 2.1 + 7.3, cy * 2.1 + 3.1, 5);
+  return 86 + open * (14 + 72 * ss(0.32, 0.78, n));
+}
+export function extLand(x, y) {
+  const r = Math.hypot(x, y);
+  if (r < 64) return -1e9;
+  const R = lobeR(x, y);
+  if (r > R + 14) return -1e9;
+  const shore = ss(R + 12, R - 10, r) * ss(64, 90, r);
+  const hills = ss(0.36, 0.72, fbm(x * 0.017, y * 0.017, 4, 11)) * ss(R - 6, R - 34, r);
+  const knoll = ss(0.6, 0.9, vnoise(x * 0.06, y * 0.06, 13)) * ss(R - 4, R - 18, r);
+  return -2.8 + shore * (4.1 + 8.0 * hills + 2.2 * knoll);
+}
+export function darkness(x, y) {
+  const s = Math.hypot(x, y) - SEA.DARK_R0;
+  if (s <= 0) return 0;
+  return clamp(Math.floor(s / SEA.YARD100) / 10, 0, 1);
+}
+export function seabed(x, y) {
+  const r = Math.hypot(x, y), s = Math.max(0, r - 92);
+  const rb = SEA.BOTTOMLESS_R;
+  if (r > rb + 40) return -1e6;
+  let z = -3 - 9 * ss(0, 150, s) - s * 0.07 + (fbm(x * 0.03, y * 0.03, 3, 21) - 0.5) * 5 * ss(0, 40, s);
+  z -= 0.6 * Math.max(0, fbm(x * 0.11, y * 0.11, 2, 29) - 0.55) * 20 * ss(10, 60, s);   // ridges and boulders
+  if (r > rb - 60) z -= 500 * ss(rb - 60, rb + 40, r) ** 2;                               // the edge of the shelf
+  return z;
+}
+export function procHeight(x, y) { const e = extLand(x, y), b = seabed(x, y); return e > b ? e : b; }
+
 // ---------------------------------------------------------------- terrain grid
 export const TER = { n: 0, x0: -112, dx: 0.5, H: null };
 export function setGrid(grid, H) { TER.n = grid.n; TER.x0 = grid.x0; TER.dx = grid.dx; TER.H = H; }
+// blend the authored island into the procedural land and sea (rows near the grid edge match the outside exactly)
+export function mergeGrid() {
+  const n = TER.n, H = TER.H, x0 = TER.x0, dx = TER.dx, ext = -x0, changed = new Uint8Array(n * n);
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+    const k = i * n + j, x = x0 + j * dx, y = x0 + i * dx, r = Math.hypot(x, y);
+    let h = H[k];
+    if (r > 90) h = lerp(h, Math.min(h, seabed(x, y)), ss(90, 104, r));
+    const e = extLand(x, y);
+    if (e > h) h = e;
+    const edge = Math.max(Math.abs(x), Math.abs(y));
+    if (edge > ext - 8) h = lerp(h, procHeight(x, y), ss(ext - 8, ext - 0.5, edge));
+    if (Math.abs(h - H[k]) > 0.04) changed[k] = 1;
+    H[k] = h;
+  }
+  return changed;
+}
 export function height(x, y) {
   const n = TER.n, inv = 1 / TER.dx;
   const fx = (x - TER.x0) * inv, fy = (y - TER.x0) * inv;
-  if (fx < 0 || fy < 0 || fx >= n - 1 || fy >= n - 1) return -3.0;
+  if (fx < 0 || fy < 0 || fx >= n - 1 || fy >= n - 1) return procHeight(x, y);
   const i = fy | 0, j = fx | 0, tx = fx - j, ty = fy - i, H = TER.H;
   const r0 = i * n, r1 = r0 + n;
   const a = H[r0 + j] + (H[r0 + j + 1] - H[r0 + j]) * tx;
   const b = H[r1 + j] + (H[r1 + j + 1] - H[r1 + j]) * tx;
   return a + (b - a) * ty;
 }
+
+// pocket regions (cave mazes, dig chasms) replace the island's ground while the player is inside one
+export const GROUND = { region: null };
+export function groundAt(x, y, z = 1e9) { const R = GROUND.region; return R ? R.ground(x, y, z) : height(x, y); }
+export function waterAt(x, y) { const R = GROUND.region; return R ? R.waterZ(x, y) : C.WATER_Z; }
+export function ceilAt(x, y, z) { const R = GROUND.region; return R ? R.ceil(x, y, z) : 1e9; }
 
 // distance to the nearest trail (for the bot / spawn checks)
 export function pathDist(x, y) {
@@ -121,11 +200,13 @@ export function pathDist(x, y) {
 }
 
 // ---------------------------------------------------------------- colliders (static circles, spatial hash)
+// entry: [x, y, r, tag, active, top] - top is the height above the ground the collider stands (camera, bolts)
+const TOPS = { tree: 8, rock: 2.0, cliff: 10, palisade: 2.4, seal: 5.4, ship: 4.5, totem: 4.6, pedestal: 1.2, bush: 1.3, shrine: 4.5, chest: 1.0 };
 export class Colliders {
-  constructor() { this.grid = new Map(); this.dynamic = []; this.CELL = 8; }
-  key(i, j) { return i * 10007 + j; }
-  add(x, y, r, tag = null) {
-    const c = [x, y, r, tag, true], S = this.CELL;
+  constructor() { this.grid = new Map(); this.dynamic = []; this.CELL = 8; this._out = []; }
+  key(i, j) { return i * 100003 + j; }
+  add(x, y, r, tag = null, top = null) {
+    const c = [x, y, r, tag, true, top ?? TOPS[tag] ?? 3], S = this.CELL;
     for (let i = Math.floor((x - r) / S); i <= Math.floor((x + r) / S); i++)
       for (let j = Math.floor((y - r) / S); j <= Math.floor((y + r) / S); j++) {
         const k = this.key(i, j);
@@ -134,20 +215,51 @@ export class Colliders {
       }
     return c;
   }
-  near(x, y) {
-    const out = this.grid.get(this.key(Math.floor(x / this.CELL), Math.floor(y / this.CELL))) || [];
-    return out.filter((c) => c[4]).concat(this.dynamic.filter((c) => c[4]));
+  // every active collider within `pad` of (x, y): the 3x3 neighbourhood, so edges of cells never miss
+  near(x, y, pad = 1.5) {
+    const out = this._out; out.length = 0;
+    const S = this.CELL, i0 = Math.floor((x - pad) / S), i1 = Math.floor((x + pad) / S), j0 = Math.floor((y - pad) / S), j1 = Math.floor((y + pad) / S);
+    for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+      const a = this.grid.get(this.key(i, j));
+      if (a) for (const c of a) if (c[4] && out.indexOf(c) < 0) out.push(c);
+    }
+    for (const c of this.dynamic) if (c[4]) out.push(c);
+    return out.slice();
   }
   push(x, y, rad) {
     let hit = false;
-    for (let it = 0; it < 2; it++) for (const c of this.near(x, y)) {
-      let dx = x - c[0], dy = y - c[1], d = Math.hypot(dx, dy);
-      const m = c[2] + rad;
-      if (d < m) {
-        if (d < 1e-4) { dx = 1; dy = 0; d = 1; }
-        x = c[0] + dx / d * m; y = c[1] + dy / d * m; hit = true;
+    for (let it = 0; it < 3; it++) {
+      let moved = false;
+      for (const c of this.near(x, y, rad + 0.5)) {
+        let dx = x - c[0], dy = y - c[1], d = Math.hypot(dx, dy);
+        const m = c[2] + rad;
+        if (d < m) {
+          if (d < 1e-4) { dx = 1; dy = 0; d = 1; }
+          x = c[0] + dx / d * m; y = c[1] + dy / d * m; hit = moved = true;
+        }
       }
+      if (!moved) break;
     }
     return [x, y, hit];
+  }
+  // first collider a segment passes through (2D, below each collider's top); returns the fraction along it
+  segment(ax, ay, az, bx, by, bz, rad, groundAt) {
+    const dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy;
+    if (L2 < 1e-6) return 1;
+    let best = 1;
+    const mx = (ax + bx) / 2, my = (ay + by) / 2;
+    for (const c of this.near(mx, my, Math.sqrt(L2) / 2 + 2)) {
+      const fx = ax - c[0], fy = ay - c[1], R = c[2] + rad;
+      const b = fx * dx + fy * dy, cc = fx * fx + fy * fy - R * R;
+      if (cc < 0) continue;                       // starting inside: ignore
+      const disc = b * b - L2 * cc;
+      if (disc < 0) continue;
+      const t = (-b - Math.sqrt(disc)) / L2;
+      if (t < 0 || t >= best) continue;
+      const z = az + (bz - az) * t;
+      if (z > groundAt(c[0], c[1]) + c[5]) continue;
+      best = t;
+    }
+    return best;
   }
 }

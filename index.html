@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Clay Isle: Relic Run</title>
-<meta name="claude:search" content="Clay Isle Relic Run: a claymation action-adventure game in the browser. Play Antler-1, a clay tactical deer, with sword and crossbow on touch, keyboard and mouse, or gamepad.">
+<meta name="claude:search" content="Clay Isle Relic Run: a claymation action-adventure game in the browser. Play Antler-1, a clay tactical deer: sword, crossbow and more, swim an endless sea of cave mazes, dig down into glowing fungal chasms. Touch, keyboard and mouse, or gamepad.">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <style>
@@ -101,6 +101,28 @@ body.touch.playing #touch { display: block; }
 [data-btn=interact]::after { content: attr(data-label); }
 [data-btn=pause] { left: calc(16px + env(safe-area-inset-left)); bottom: calc(16px + env(safe-area-inset-bottom)); top: auto; width: 54px; height: 54px; font-size: 20px; }
 body.touch #debug { display: none !important; }
+/* gems, hotbar, shrine shop */
+#gems { margin-top: 8px; font-size: 20px; display: flex; align-items: center; gap: 6px; transform-origin: left center; }
+.gem { width: 18px; height: 18px; display: inline-block; background: linear-gradient(135deg, #b8fbff, #46c8ff 55%, #2a6ad0); transform: rotate(45deg) scale(.8); border: 3px solid var(--ink); border-radius: 3px; }
+#hotbar { left: 50%; bottom: calc(14px + env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; gap: 8px; pointer-events: auto; }
+.slot { min-width: 104px; height: 46px; padding: 0 10px; border-radius: 12px; background: rgba(30,16,36,.62); border: 3px solid var(--ink); display: flex; align-items: center; gap: 8px; font-size: 14px; cursor: pointer; }
+.slot b { color: var(--gold); font-size: 16px; }
+.slot.on { background: rgba(255,204,90,.42); border-color: var(--gold); box-shadow: 0 0 0 2px var(--ink); }
+.slot.empty { opacity: .45; }
+body.touch #hotbar { left: auto; right: calc(330px + env(safe-area-inset-right)); bottom: calc(18px + env(safe-area-inset-bottom)); transform: none; }
+body.touch .slot { min-width: 74px; height: 40px; font-size: 11px; }
+#shop { position: fixed; inset: 0; z-index: 35; display: none; align-items: center; justify-content: center; background: rgba(12,6,18,.6); }
+#shop .panel { width: min(560px, 92vw); max-height: 88vh; overflow: auto; background: #2a1830; border: 4px solid var(--ink); border-radius: 18px; padding: 18px 20px; box-shadow: 0 10px 0 rgba(0,0,0,.35); }
+#shop .ttl { font-size: 34px; color: var(--gold); text-align: center; }
+#shop .sub { text-align: center; opacity: .85; margin: 2px 0 12px; }
+#shop .row { display: flex; justify-content: space-between; padding: 10px 14px; margin: 5px 0; border-radius: 10px; background: rgba(255,244,220,.06); border: 2px solid transparent; cursor: pointer; font-size: 17px; }
+#shop .row em { font-style: normal; color: #9ff0ff; }
+#shop .row.sel { border-color: var(--gold); background: rgba(255,204,90,.16); }
+#shop .row.own em { color: #8cf09a; }
+#shop .row.poor { opacity: .55; }
+#shop .msg { text-align: center; margin-top: 10px; opacity: .85; min-height: 1.3em; }
+#shop .close { margin: 12px auto 0; width: 140px; text-align: center; padding: 8px; border-radius: 10px; background: rgba(255,204,90,.75); color: var(--ink); cursor: pointer; font-weight: 700; }
+body.cine #hotbar { display: none; }
 </style>
 <script type="importmap">{ "imports": { "three": "./js/three.module.js" } }</script>
 </head>

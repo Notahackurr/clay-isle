@@ -1,7 +1,7 @@
 // Effects: clay-blob bursts, glow sparks, slash ribbons, shockwave rings, ground decals,
 // plus small procedural geometry helpers shared by gameplay (rings, tubes, discs, lumpy spheres).
 import * as THREE from 'three';
-import { CLOCK, height, clamp, rand } from './core.js';
+import { CLOCK, groundAt as height, clamp, rand } from './core.js';
 import { fxMaterial, toonify } from './look.js';
 
 const TAU = Math.PI * 2;
@@ -143,9 +143,17 @@ export class FX {
     m.position.set(pos.x, pos.y, pos.z);
     this.timed.push({ m, t: 0, dur, kind: 'grow', data: r_max });
   }
+  // a hot streak for hitscan shots
+  tracer(a, b, color = [3, 2.2, 1.1]) {
+    const d = b.clone().sub(a), L = d.length();
+    if (L < 0.2) return;
+    const m = fxMesh(new THREE.CylinderGeometry(0.03, 0.03, 1, 4, 1, true).translate(0, 0.5, 0), [...color, 1], 0, this.root);
+    m.position.copy(a); m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize()); m.scale.set(1, L, 1);
+    this.timed.push({ m, t: 0, dur: 0.08, kind: 'fade' });
+  }
   decal(pos, radius, { color = [1, 0.2, 0.15], dur = 1 } = {}) {
     const m = fxMesh(ringGeo(0.75, 1, 48), [color[0] * 2.5, color[1] * 2.5, color[2] * 2.5, 1], 0.3, this.root);
-    m.position.set(pos.x, pos.y, height(pos.x, pos.y) + 0.08); m.scale.setScalar(radius);
+    m.position.set(pos.x, pos.y, height(pos.x, pos.y, pos.z + 1) + 0.08); m.scale.setScalar(radius);
     this.timed.push({ m, t: 0, dur, kind: 'warn', data: radius });
     return m;
   }
@@ -162,7 +170,7 @@ export class FX {
       if (p.life <= 0) { this.blobs.setMatrixAt(i, this._m.makeScale(0, 0, 0)); continue; }
       p.v.z -= p.grav * dt;
       p.p.addScaledVector(p.v, dt);
-      const gh = height(p.p.x, p.p.y);
+      const gh = height(p.p.x, p.p.y, p.p.z + 0.3);
       if (p.p.z < gh + p.size * 0.5) { p.p.z = gh + p.size * 0.5; p.v.z = Math.abs(p.v.z) * 0.35; p.v.x *= 0.6; p.v.y *= 0.6; }
       const k = clamp(p.life / (p.max * 0.35), 0, 1);
       p.rot.x += p.spin[0] * dt; p.rot.y += p.spin[1] * dt;

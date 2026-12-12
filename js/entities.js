@@ -1,15 +1,17 @@
 // Antler-1 (player), mudlings, Grumbleback the Kiln Golem, boulders, crossbow bolts and heart pickups.
 import * as THREE from 'three';
-import { C, clamp, damp, approachAngle, headingOf, dirOf, wrapDeg, ss, lerp, rand, height, CLOCK } from './core.js';
+import { C, clamp, damp, approachAngle, headingOf, dirOf, wrapDeg, ss, lerp, rand, height, CLOCK, groundAt } from './core.js';
 import { AnimController, node, lookBasis, colorScale, ownMaterials } from './assets.js';
 import { lumpySphere, clayMaterial, fxMesh } from './fx.js';
 import { toonify } from './look.js';
+import { ITEMS } from './items.js';
 
 const P = C.PLAYER, M = C.MUDLING, G = C.GOLEM, RAD = Math.PI / 180;
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const flat = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
-const ANIMS = { idle: 'deer_idle', walk: 'deer_walk', run: 'deer_run', slash: 'deer_slash', roll: 'deer_roll', jump: 'deer_jump', shoot: 'deer_shoot', hit: 'deer_hit' };
+const ANIMS = { idle: 'deer_idle', walk: 'deer_walk', run: 'deer_run', slash: 'deer_slash', roll: 'deer_roll', jump: 'deer_jump', shoot: 'deer_shoot', hit: 'deer_hit',
+  swim: 'deer_swim', swim_idle: 'deer_swim_idle', climb: 'deer_climb', jumpatk: 'deer_jumpatk' };
 const SLASH = { start: 8, end: 60, speed: 1.8, hit: [17, 33], combo: [26, 46] };
 const SPIN = { start: 12, end: 56, speed: 1.7, hit: [18, 38] };
 const ROLL = { start: 8, end: 50 };
@@ -18,7 +20,30 @@ const JUMP_LAND = { start: 68, end: 86, speed: 2.2 };
 const SHOOT_IN = { start: 16, end: 40, speed: 2.6 };
 const SHOOT_OUT = { start: 84, end: 108, speed: 2.4 };
 const HIT = { start: 0, end: 30, speed: 1.7 };
+const SLAM_AIR = { start: 40, end: 70, speed: 1.6 };
+const SLAM_HIT = { start: 92, end: 130, speed: 2.0 };
 const SHOOT_YAW = -90;
+const FALL_SAFE = 7;
+// melee models: axis from grip end to tip in the normalised model, and where along it the hand closes
+const MELEE_MOUNT = { sword: [V(1, 0, 0), 0.11], csword: [V(0, 0, -1), 0.1], shovel: [V(-1, 0, -1).normalize(), 0.12] };
+const SWIM = { speed: 4.6, sprint: 7.6, surf: 1.3 };
+
+// the crystal sword model stands in a little display base at its tip: fold those vertices into the point
+function trimBase(root, zCut) {
+  root.updateMatrixWorld(true);
+  const inv = new THREE.Matrix4(), T = V();
+  root.traverse((m) => {
+    if (!m.isMesh) return;
+    const rel = new THREE.Matrix4().copy(root.matrixWorld).invert().multiply(m.matrixWorld);
+    inv.copy(rel).invert();
+    const geo = m.geometry.clone(), pos = geo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      T.fromBufferAttribute(pos, i).applyMatrix4(rel);
+      if (T.z < zCut) { T.set(T.x * 0.15, T.y * 0.15, zCut); T.applyMatrix4(inv); pos.setXYZ(i, T.x, T.y, T.z); }
+    }
+    geo.computeVertexNormals(); m.geometry = geo;
+  });
+}
 
 export class Player {
   constructor(game) {
@@ -33,14 +58,16 @@ export class Player {
     this.h = 180; this.visH = 180;
     this.onGround = true; this.coyote = 0; this.jbuf = 0; this.jumpCut = false;
     this.stamina = P.stamina; this.staminaLock = 0; this.hp = P.max_hp; this.inv = 0;
-    this.state = 'move'; this.stT = 0; this.comboQueued = false; this.swingHit = new Set();
+    this.state = 'move'; this.stT = 0; this.comboQueued = false; this.comboIdx = 0; this.swingHit = new Set();
     this.lockTarget = null; this.aiming = false; this.aimReady = 0; this.shootCd = 0; this.sprintK = 0;
     this.airT = 0; this.knock = V(); this.checkpoint = this.spawn.clone(); this.lastSafe = this.spawn.clone(); this.safeT = 0;
     this.deaths = 0; this.god = false; this.deadT = 0; this.stepPhase = 0; this.landSquash = 0; this.spinVis = 0;
-    this.shootTarget = null; this.pendingShot = false;
+    this.shootTarget = null; this.pendingShot = false; this.fallTop = this.pos.z; this.swimPitch = 0;
+    this.mounts = {};
     this._attachWeapons();
     this.holder.position.copy(this.pos);
   }
+  get maxHp() { return this.g.items ? this.g.items.maxHp() : P.max_hp; }
 
   _bone(n) { return this.rig.scene.getObjectByName(n); }
   _attachWeapons() {
@@ -51,7 +78,7 @@ export class Player {
     an._pose({ idle: [1, 0] });
     this.holder.updateMatrixWorld(true);
     const hand = this._bone('mixamorigRightHand'), fing = this._bone('mixamorigRightHandMiddle4'), spine = this._bone('mixamorigSpine2');
-    this.handR = hand;
+    this.handR = hand; this.head = this._bone('mixamorigHead');
     const H = isl(hand), F = isl(fing).sub(H).normalize();
     const U = V(0, 0.65, 0.75).normalize();
     const B = U.clone().sub(F.clone().multiplyScalar(U.dot(F))).normalize();
@@ -61,48 +88,99 @@ export class Player {
       obj.matrix.copy(m); obj.matrix.decompose(obj.position, obj.quaternion, obj.scale);
       obj.updateMatrixWorld(true);
     };
-    // sword: blade along the model's +X, grip ~11% from the pommel
-    const sb = A.box('sword'), L = sb.max.x - sb.min.x;
-    const swOff = V(-(sb.min.x + 0.11 * L), -(sb.min.y + sb.max.y) / 2, -(sb.min.z + sb.max.z) / 2);
-    this.sword = new THREE.Group();
-    const sw = A.make('sword', this.sword); sw.position.copy(swOff);
-    place(this.sword, H.clone().addScaledVector(F, 0.05), new THREE.Matrix4().makeBasis(B, F, new THREE.Vector3().crossVectors(B, F)));
-    hand.attach(this.sword);
-    // sword on the back while the crossbow is out
     const Sp = isl(spine);
-    this.swordBack = new THREE.Group();
-    const sw2 = A.make('sword', this.swordBack); sw2.position.copy(swOff);
-    place(this.swordBack, Sp.clone().add(V(0.12, -0.24, -0.05)), lookBasis(V(0.45, 0.15, -1), V(0, -1, 0)));
-    spine.attach(this.swordBack); this.swordBack.visible = false;
-    // crossbow on the back
-    const xb = A.box('crossbow');
-    const xc = V(-(xb.min.x + xb.max.x) / 2, -(xb.min.y + xb.max.y) / 2, -(xb.min.z + xb.max.z) / 2);
-    this.xbowBack = new THREE.Group();
-    const x1 = A.make('crossbow', this.xbowBack); x1.position.copy(xc);
-    place(this.xbowBack, Sp.clone().add(V(-0.05, -0.26, 0.08)), lookBasis(V(0, 0, 1), V(0, -1, 0)));
-    this.xbowBack.rotateY(90 * RAD); this.xbowBack.rotateZ(35 * RAD); this.xbowBack.updateMatrixWorld(true);
-    spine.attach(this.xbowBack);
-    // crossbow in hand, in the aim pose of the side-shot clip
+    // a melee model re-centred on its grip with its blade along +X
+    const meleeGroup = (name) => {
+      const [axis, f] = MELEE_MOUNT[name], b = A.box(name), c = b.getCenter(V());
+      let lo = 1e9, hi = -1e9;
+      for (const x of [b.min.x, b.max.x]) for (const y of [b.min.y, b.max.y]) for (const z of [b.min.z, b.max.z]) { const d = V(x, y, z).sub(c).dot(axis); lo = Math.min(lo, d); hi = Math.max(hi, d); }
+      const grp = new THREE.Group(), inner = new THREE.Group(); grp.add(inner);
+      const m = A.make(name, inner);
+      if (name === 'csword') trimBase(m, b.min.z + (b.max.z - b.min.z) * 0.1);
+      m.position.copy(c.clone().addScaledVector(axis, lo + f * (hi - lo))).negate();
+      inner.quaternion.setFromUnitVectors(axis, V(1, 0, 0));
+      return grp;
+    };
+    for (const name of Object.keys(MELEE_MOUNT)) {
+      const hg = meleeGroup(name);
+      place(hg, H.clone().addScaledVector(F, 0.05), new THREE.Matrix4().makeBasis(B, F, new THREE.Vector3().crossVectors(B, F)));
+      hand.attach(hg); hg.visible = false;
+      const bg = meleeGroup(name);
+      place(bg, Sp.clone().add(V(0.12, -0.24, -0.05)), lookBasis(V(0.45, 0.15, -1), V(0, -1, 0)));
+      spine.attach(bg); bg.visible = false;
+      this.mounts[name] = { hand: hg, back: bg };
+    }
+    // ranged weapons on the back, and in hand in the aim pose of the side-shot clip
+    const backRanged = (name) => {
+      const xb = A.box(name), grp = new THREE.Group();
+      const x1 = A.make(name, grp); x1.position.set(-(xb.min.x + xb.max.x) / 2, -(xb.min.y + xb.max.y) / 2, -(xb.min.z + xb.max.z) / 2);
+      place(grp, Sp.clone().add(V(-0.05, -0.26, 0.08)), lookBasis(V(0, 0, 1), V(0, -1, 0)));
+      grp.rotateY(90 * RAD); grp.rotateZ(35 * RAD); grp.updateMatrixWorld(true);
+      spine.attach(grp); grp.visible = false;
+      return grp;
+    };
+    const backs = {};
+    for (const name of ['crossbow', 'rcrossbow', 'm4']) backs[name] = backRanged(name);
     an._pose({ shoot: [1, 40] });
     this.holder.updateMatrixWorld(true);
     const H2 = isl(hand);
     const D = dirOf(SHOOT_YAW), Dv = V(D[0], D[1], 0.05).normalize();
-    const Lx = xb.max.x - xb.min.x;
-    this.xbowHand = new THREE.Group();
-    const x2 = A.make('crossbow', this.xbowHand, null, 90);
-    x2.position.set(-(xb.min.y + xb.max.y) / 2, -(xb.min.x + 0.38 * Lx), -(xb.min.z + xb.max.z) / 2 + 0.02);
-    this.muzzle = new THREE.Object3D(); this.muzzle.position.set(0, Lx * 0.62, 0.05); this.xbowHand.add(this.muzzle);
-    place(this.xbowHand, H2, lookBasis(Dv, V(0, 0, 1)));
-    hand.attach(this.xbowHand); this.xbowHand.visible = false;
+    for (const name of ['crossbow', 'rcrossbow', 'm4']) {
+      const xb = A.box(name), Lx = xb.max.x - xb.min.x, grp = new THREE.Group();
+      const x2 = A.make(name, grp, null, 90);
+      x2.position.set(-(xb.min.y + xb.max.y) / 2, -(xb.min.x + (name === 'm4' ? 0.45 : 0.38) * Lx), -(xb.min.z + xb.max.z) / 2 + 0.02);
+      const muzzle = new THREE.Object3D(); muzzle.position.set(0, Lx * 0.62, 0.05); grp.add(muzzle);
+      place(grp, H2, lookBasis(Dv, V(0, 0, 1)));
+      hand.attach(grp); grp.visible = false;
+      this.mounts[name] = { hand: grp, back: backs[name], muzzle };
+    }
     an._pose({ idle: [1, 0] });
+    this.holder.updateMatrixWorld(true);
+    this.headPos = isl(this.head);
+    this.hats = {};
+    this.bow = false;
+    this.refreshWeapons();
   }
-  weapons(bow) {
-    this.xbowHand.visible = bow; this.xbowBack.visible = !bow; this.sword.visible = !bow; this.swordBack.visible = bow;
+  applyCosmetics() {
+    const it = this.g.items; if (!it) return;
+    const W = this.g.W, A = this.g.assets;
+    for (const h of Object.values(this.hats)) h.visible = false;
+    const hid = it.s.equip.hat;
+    if (hid) {
+      if (!this.hats[hid]) {
+        // build at the idle pose so the hat sits on the head bone
+        const keep = [this.holder.position.clone(), this.holder.rotation.z, this.squash.rotation.clone()];
+        this.holder.position.set(0, 0, 0); this.holder.rotation.set(0, 0, 0); this.squash.rotation.set(0, 0, 0);
+        this.anim._pose({ idle: [1, 0] }); this.holder.updateMatrixWorld(true);
+        const hp = W.worldToLocal(this.head.getWorldPosition(V()));
+        const grp = new THREE.Group(); W.add(grp);
+        const m = A.make(ITEMS[hid].model, grp);
+        m.position.z = hid === 'hat1' ? -0.32 : -0.02;
+        grp.position.copy(hp).add(V(0, 0.02, hid === 'hat1' ? 0.12 : 0.2)); grp.updateMatrixWorld(true);
+        this.head.attach(grp); this.hats[hid] = grp;
+        this.holder.position.copy(keep[0]); this.holder.rotation.z = keep[1]; this.squash.rotation.copy(keep[2]);
+      }
+      this.hats[hid].visible = true;
+    }
+    const fur = it.s.equip.fur, t = fur ? ITEMS[fur].tint : [1, 1, 1];
+    this.rig.scene.traverse((m) => { if (m.isSkinnedMesh) { const T = colorScale; T(m, ...t); } });
   }
+  refreshWeapons() {
+    const it = this.g.items;
+    const mel = it ? (it.tool() ? 'shovel' : it.s.equip.melee) : 'sword', rng = it ? it.s.equip.ranged : 'crossbow';
+    this.meleeId = mel; this.rangedId = rng;
+    for (const [name, m] of Object.entries(this.mounts)) {
+      const isMel = name in MELEE_MOUNT;
+      if (isMel) { m.hand.visible = !this.bow && name === mel; m.back.visible = this.bow && name === mel; }
+      else { m.hand.visible = this.bow && name === rng; m.back.visible = !this.bow && name === rng && mel !== 'shovel' || (!this.bow && name === rng); }
+    }
+    this.muzzle = this.mounts[rng].muzzle;
+  }
+  weapons(bow) { if (bow !== this.bow) { this.bow = bow; this.refreshWeapons(); } }
   setState(s) { this.state = s; this.stT = 0; }
   forward() { const d = dirOf(this.h); return V(d[0], d[1], 0); }
-  teleport(x, y, h = null) {
-    this.pos.set(x, y, height(x, y)); this.vel.set(0, 0, 0); this.vz = 0; this.lastSafe.copy(this.pos);
+  teleport(x, y, h = null, z = null) {
+    this.pos.set(x, y, z ?? this.g.ground(x, y, 1e9)); this.vel.set(0, 0, 0); this.vz = 0; this.lastSafe.copy(this.pos); this.fallTop = this.pos.z;
     if (h != null) this.h = this.visH = h;
     this.holder.position.copy(this.pos);
   }
@@ -130,21 +208,27 @@ export class Player {
       const lp = this.lockTarget.lockPoint();
       if (!this.lockTarget.alive || lp.distanceTo(this.pos) > 26) this.lockTarget = null;
     }
-    if (inp.pressed.has('jump')) this.jbuf = ['slash', 'spin', 'roll', 'hurt'].includes(this.state) ? 0.4 : P.buffer;
+    if (inp.pressed.has('jump')) this.jbuf = ['slash', 'spin', 'roll', 'hurt', 'slam'].includes(this.state) ? 0.4 : P.buffer;
     // buffer roll / slash / shot pressed during an action so it fires the moment that action can be cancelled
-    if (['slash', 'spin', 'roll', 'hurt', 'aim_out'].includes(this.state)) for (const a of ['roll', 'attack', 'shoot']) if (inp.pressed.has(a)) this.abuf = { a, t: 0.45 };
+    if (['slash', 'spin', 'roll', 'hurt', 'aim_out', 'slam'].includes(this.state)) for (const a of ['roll', 'attack', 'shoot']) if (inp.pressed.has(a)) this.abuf = { a, t: 0.45 };
     if (this.abuf && (this.abuf.t -= dt) <= 0) this.abuf = null;
     const want = (a) => inp.pressed.has(a) || (this.abuf && this.abuf.a === a);
     if (inp.released.has('jump') && this.vz > 0 && !this.jumpCut && this.state === 'move' && !this.onGround) { this.vz *= 0.55; this.jumpCut = true; }
-    const sprinting = inp.held.has('sprint') && wl > 0.3 && this.onGround && this.stamina > 1 && this.staminaLock <= 0 && this.state === 'move';
+    const sprinting = inp.held.has('sprint') && wl > 0.3 && (this.onGround || this.state === 'swim') && this.stamina > 1 && this.staminaLock <= 0 && (this.state === 'move' || this.state === 'swim');
     this.sprintK = damp(this.sprintK, sprinting ? 1 : 0, 5, dt);
+    const slot = g.items ? g.items.slot : 'melee', rdef = ITEMS[this.rangedId] || ITEMS.crossbow;
     const st = this.state;
     let wantV = V(), cap = 0;
     if (st === 'move') {
-      if (want('roll') && this.onGround && this._spend(P.roll_cost)) { this.abuf = null; this._startRoll(wl > 0.2 ? wish : this.forward()); }
+      const vine = g.region?.vineNear?.(this.pos);
+      if (vine && (this.jbuf > 0 || (!this.onGround && this.vz < 0))) { this._startClimb(vine); }
+      else if (want('roll') && this.onGround && this._spend(P.roll_cost)) { this.abuf = null; this._startRoll(wl > 0.2 ? wish : this.forward()); }
       else if (inp.held.has('aim') && this.onGround) { this.abuf = null; this._startAim(); }
       else if (want('shoot') && this.onGround && this.shootCd <= 0) { this.abuf = null; this._startQuickshot(); }
-      else if (want('attack')) { this.abuf = null; this._startSlash(wish, wl, false); }
+      else if (want('attack') && !this.onGround && this.airT > 0.12 && slot !== 'ranged') { this.abuf = null; this._startSlam(); }
+      else if ((want('attack') || (rdef.auto && inp.held.has('attack'))) && slot === 'ranged' && this.onGround && this.shootCd <= 0) { this.abuf = null; this._startQuickshot(); }
+      else if (want('attack') && slot === 'tool' && this.onGround) { this.abuf = null; this._startDig(); }
+      else if (want('attack') && slot === 'melee') { this.abuf = null; this._startSlash(wish, wl, false); }
       else if (this.jbuf > 0 && (this.onGround || this.coyote > 0)) this._jump();
       if (this.state === 'move') {
         const spd = (sprinting ? P.run : P.walk) * wl;
@@ -159,7 +243,7 @@ export class Player {
       const spec = st === 'slash' ? SLASH : SPIN, fr = this.anim.frame();
       if (spec.hit[0] - 3 <= fr && fr <= spec.hit[0] + 4) wantV = this.forward().multiplyScalar(st === 'slash' ? 4.5 : 2.5);
       if (st === 'slash' && inp.pressed.has('attack') && fr >= 12) this.comboQueued = true;
-      if (st === 'slash' && this.comboQueued && fr >= SLASH.combo[0]) this._startSlash(wish, wl, true);
+      if (st === 'slash' && this.comboQueued && fr >= SLASH.combo[0]) this._startSlash(wish, wl, this.comboIdx >= 1);
       else if (fr >= spec.hit[1] - 2 && want('roll') && this._spend(P.roll_cost)) { this.abuf = null; this._startRoll(wl > 0.2 ? wish : this.forward()); }
       else if (fr >= spec.hit[1] + 2 && this.jbuf > 0 && this.onGround) { this._toMove(); this._jump(); }
       else if (fr >= spec.hit[1] + 4 && wl > 0.4) this._toMove();
@@ -168,6 +252,21 @@ export class Player {
         this._meleeHits(this.state === 'slash' ? SLASH : SPIN, this.state);
         if (this.state === 'spin') this.spinVis = 360 * ss(SPIN.hit[0] - 4, SPIN.hit[1], this.anim.frame());
       }
+    } else if (st === 'slam') {
+      if (!this.slamLanded) { wantV = this.vel.clone().multiplyScalar(0.3); this.vz = Math.min(this.vz, this.stT < 0.12 ? 4 : -26); }
+      else if (this.stT > 0.42 || (this.stT > 0.25 && (wl > 0.4 || want('roll') || this.jbuf > 0))) this._toMove();
+    } else if (st === 'dig') {
+      const k = this.stT;
+      if (!this.digHits) this.digHits = 0;
+      const strikes = [0.35, 0.85, 1.35];
+      if (this.digHits < 3 && k >= strikes[this.digHits]) {
+        this.digHits++;
+        const fp = this.pos.clone().addScaledVector(this.forward(), 0.9);
+        g.fx.burst(fp, [0.5, 0.36, 0.24], { n: 10, speed: 4, size: 0.14, up: 5 }); g.audio.play('crumble', 0.5, 1.4 + this.digHits * 0.1); g.camrig.shake(0.08);
+        if (this.digHits < 3) this.anim.play('slash', { start: 14, end: 40, speed: 1.6, fade_in: 0.05, fade_out: 0.15, tag: 'dig' });
+      }
+      if (k > 1.6) { this._toMove(); g.digDown(this.pos.clone().addScaledVector(this.forward(), 0.9)); }
+      else if (want('roll') && this._spend(P.roll_cost)) this._startRoll(wl > 0.2 ? wish : this.forward());
     } else if (st === 'roll') {
       const k = this.stT / P.roll_time, sp = P.roll_speed * (1 - 0.55 * k * k);
       if (wl > 0.2) this.h = approachAngle(this.h, headingOf(wish.x, wish.y), 3, dt);   // slight steering mid-roll
@@ -180,32 +279,50 @@ export class Player {
       const ad = cam.aimDir();
       this.h = approachAngle(this.h, headingOf(ad.x, ad.y) - SHOOT_YAW, 25, dt);
       this.aimReady = Math.min(1, this.aimReady + dt * 4);
-      if ((inp.pressed.has('attack') || inp.pressed.has('shoot')) && this.shootCd <= 0 && this.aimReady >= 1) this._fire(ad);
+      // strafe while aiming
+      if (wl > 0.05) wantV = wish.clone().multiplyScalar(P.walk * 0.6);
+      const trig = rdef.auto ? (inp.held.has('attack') || inp.held.has('shoot')) : (inp.pressed.has('attack') || inp.pressed.has('shoot'));
+      if (trig && this.shootCd <= 0 && this.aimReady >= 1) this._fire(ad, true);
       if (!inp.held.has('aim')) {
         this.aiming = false;
         this.anim.play('shoot', { ...SHOOT_OUT, fade_in: 0.05, fade_out: 0.2, tag: 'bow' });
         this.setState('aim_out');
       } else if (inp.pressed.has('roll') && this._spend(P.roll_cost)) {
         this.aiming = false; this.weapons(false); this._startRoll(wl > 0.2 ? wish : this.forward());
-      }
+      } else if (inp.pressed.has('jump') && this.onGround) { this.aiming = false; this.weapons(false); this._toMove(); this._jump(); }
     } else if (st === 'aim_out') {
+      if (wl > 0.05) wantV = wish.clone().multiplyScalar(P.walk * 0.6);
       if (!this.anim.busy('bow') || wl > 0.5) { this.weapons(false); this._toMove(); }
     } else if (st === 'quickshot') {
       const tgt = this.shootTarget;
       if (tgt && tgt.alive) { const d = tgt.hitCenter().sub(this.pos); this.h = approachAngle(this.h, headingOf(d.x, d.y) - SHOOT_YAW, 30, dt); }
+      else this.h = approachAngle(this.h, headingOf(f.x, f.y) - SHOOT_YAW, 14, dt);
+      if (wl > 0.05) wantV = wish.clone().multiplyScalar(P.walk * 0.45);
       const fr = this.anim.frame();
-      if (this.pendingShot && fr >= 36) {
+      const ready = rdef.auto ? this.stT > 0.08 : fr >= 36;
+      const aimAt = () => {
+        if (tgt && tgt.alive) return tgt.hitCenter().sub(this.muzzlePos());
+        const d = dirOf(this.h + SHOOT_YAW); return V(d[0], d[1], 0.02);
+      };
+      if (this.pendingShot && ready) {
         this.pendingShot = false;
-        let aim;
-        if (tgt && tgt.alive) aim = tgt.hitCenter().sub(this.muzzlePos());
-        else { const d = dirOf(this.h + SHOOT_YAW); aim = V(d[0], d[1], 0.02); }
-        this._fire(aim);
-        this.anim.play('shoot', { ...SHOOT_OUT, fade_in: 0.04, fade_out: 0.18, tag: 'bow' });
+        this._fire(aimAt(), false);
+        if (!rdef.auto) this.anim.play('shoot', { ...SHOOT_OUT, fade_in: 0.04, fade_out: 0.18, tag: 'bow' });
+      } else if (rdef.auto && !this.pendingShot) {
+        if ((inp.held.has('attack') || inp.held.has('shoot')) && this.shootCd <= 0) { if (!(tgt && tgt.alive)) this.shootTarget = this.lockTarget || g.bestShotTarget(this.pos, cam.forward()); this._fire(aimAt(), false); }
+        else if (!inp.held.has('attack') && !inp.held.has('shoot') && this.shootCd <= 0) { this.weapons(false); this._toMove(); }
       } else if (!this.pendingShot && (!this.anim.busy('bow') || (wl > 0.5 && this.stT > 0.35))) { this.weapons(false); this._toMove(); }
-      else if (inp.pressed.has('roll') && this._spend(P.roll_cost)) { this.weapons(false); this._startRoll(wl > 0.2 ? wish : this.forward()); }
+      if (this.state === 'quickshot' && inp.pressed.has('roll') && this._spend(P.roll_cost)) { this.weapons(false); this._startRoll(wl > 0.2 ? wish : this.forward()); }
     } else if (st === 'hurt') {
       if (this.stT > 0.18 && want('roll') && this._spend(P.roll_cost)) { this.abuf = null; this._startRoll(wl > 0.2 ? wish : this.forward()); }
       else if (this.stT > 0.3) this._toMove();
+    } else if (st === 'swim') { this._swim(dt, inp, wish, wl, sprinting, want); this._visual(dt); return; }
+    else if (st === 'climb') { this._climb(dt, inp, want); this._visual(dt); return; }
+    else if (st === 'mantle') {
+      const k = clamp(this.stT / 0.35, 0, 1);
+      this.pos.lerpVectors(this.mFrom, this.mTo, k); this.pos.z += Math.sin(k * Math.PI) * 0.5;
+      if (k >= 1) { this.pos.copy(this.mTo); this.onGround = true; this.vz = 0; this.fallTop = this.pos.z; this._toMove(); }
+      this._visual(dt); return;
     }
     if (this.state !== 'spin') { this.spinVis = damp(this.spinVis, this.spinVis < 180 ? 0 : 360, 12, dt); if (this.spinVis > 359) this.spinVis = 0; }
     if (this.state !== 'aim') { this.aiming = false; this.aimReady = 0; }
@@ -213,6 +330,93 @@ export class Player {
     else if (this.state !== 'roll') this.stamina = Math.min(P.stamina, this.stamina + P.stamina_regen * dt * (this.state !== 'move' ? 0.6 : 1));
     this._integrate(dt, wantV, cap);
     this._visual(dt);
+  }
+
+  // ---------------------------------------------------------------- swimming: stick steers in 3D, jump rises, roll dives
+  _startSwim() {
+    this.setState('swim'); this.onGround = false; this.lockTarget = null; this.weapons(false);
+    this.vz *= 0.3; this.fallTop = this.pos.z;
+    this.anim.play('swim_idle', { loop: true, fade_in: 0.2, fade_out: 0.25, tag: 'swim' }); this.swimAnim = 'swim_idle';
+    this.g.fx.burst(V(this.pos.x, this.pos.y, this.g.waterZ(this.pos.x, this.pos.y)), [0.6, 0.85, 0.9], { n: 12, speed: 3.5, size: 0.14 });
+    this.g.audio.play('squish', 0.6, 0.8);
+  }
+  _swim(dt, inp, wish, wl, sprinting, want) {
+    const g = this.g, cam = g.camrig, pr = cam.pitch * RAD;
+    const wz = g.waterZ(this.pos.x, this.pos.y), gz = g.ground(this.pos.x, this.pos.y, this.pos.z + 0.6);
+    const ceil = Math.min(wz - SWIM.surf, g.ceil(this.pos.x, this.pos.y, this.pos.z) - 1.7);
+    // camera pitch past a small dead zone tilts forward strokes up or down
+    const tilt = Math.sign(pr) * ss(14 * RAD, 50 * RAD, Math.abs(pr));
+    const f = cam.forward(), r = cam.right();
+    const w3 = r.clone().multiplyScalar(inp.mx).addScaledVector(f, inp.my * Math.cos(tilt * 1.2));
+    w3.z = inp.my * Math.sin(tilt * 1.2);
+    const up = (inp.held.has('jump') ? 1 : 0) - (inp.held.has('roll') || inp.held.has('down') ? 1 : 0);
+    w3.z += up;
+    if (w3.length() > 1) w3.normalize();
+    const spd = sprinting ? SWIM.sprint : SWIM.speed;
+    const k = 1 - Math.exp(-dt * 3.2);
+    this.vel.x += (w3.x * spd - this.vel.x) * k; this.vel.y += (w3.y * spd - this.vel.y) * k;
+    this.vz += (w3.z * spd * 0.85 - this.vz) * k;
+    const nearSurf = this.pos.z > ceil - 0.9 && wz < 1e3;
+    if (up === 0 && nearSurf && Math.abs(w3.z) < 0.2) this.vz += (ceil - this.pos.z) * 6 * dt;   // bob at the surface
+    if (sprinting) { this.stamina = Math.max(0, this.stamina - P.sprint_cost * 0.8 * dt); if (this.stamina <= 0) this.staminaLock = 1.2; }
+    else this.stamina = Math.min(P.stamina, this.stamina + P.stamina_regen * 0.7 * dt);
+    // underwater blade: a quick slash still works
+    if (want('attack') && !this.anim.busy('melee')) {
+      this.abuf = null; this.swingHit = new Set(); this._trailDone = false; this.swimSlash = true;
+      this.anim.play('slash', { start: SLASH.start, end: SLASH.end, speed: SLASH.speed * 1.1, fade_in: 0.05, fade_out: 0.2, tag: 'melee' });
+      this.g.audio.play('swing', 0.6, 0.8);
+    }
+    if (this.swimSlash) { if (this.anim.busy('melee')) this._meleeHits(SLASH, 'slash', true); else { this.swimSlash = false; this.anim.play(this.swimAnim, { loop: true, fade_in: 0.2, fade_out: 0.25, tag: 'swim' }); } }
+    if (this.inv <= 0 && this.knock.lengthSq() < 0.01) this.knock.set(0, 0, 0);
+    const mv = this.vel.clone().add(this.knock).multiplyScalar(dt);
+    this.knock.multiplyScalar(Math.exp(-dt * 6));
+    let [nx, ny] = g.pushXY(this.pos.x + mv.x, this.pos.y + mv.y, this.pos.z, P.radius);
+    this.pos.x = nx; this.pos.y = ny;
+    this.pos.z += this.vz * dt;
+    const g2 = g.ground(nx, ny, this.pos.z + 0.6), c2 = Math.min(g.waterZ(nx, ny) - SWIM.surf, g.ceil(nx, ny, this.pos.z) - 1.7);
+    if (this.pos.z > c2) { this.pos.z = c2; this.vz = Math.min(this.vz, 0); }
+    if (this.pos.z < g2 + 0.15) { this.pos.z = g2 + 0.15; this.vz = Math.max(this.vz, 0); }
+    const hs = Math.hypot(this.vel.x, this.vel.y);
+    if (hs > 0.4) this.h = approachAngle(this.h, headingOf(this.vel.x, this.vel.y), 6, dt);
+    // pitch the body along the stroke
+    const sp3 = Math.hypot(hs, this.vz);
+    this.swimPitch = damp(this.swimPitch, sp3 > 0.8 ? clamp(Math.atan2(this.vz, hs) / RAD, -70, 70) : 0, 5, dt);
+    const wantAnim = sp3 > 1.2 ? 'swim' : 'swim_idle';
+    if (wantAnim !== this.swimAnim && !this.swimSlash) { this.swimAnim = wantAnim; this.anim.play(wantAnim, { loop: true, fade_in: 0.3, fade_out: 0.3, tag: 'swim' }); }
+    if (this.anim.action && this.anim.action.name === 'swim') this.anim.action.speed = clamp(sp3 / SWIM.speed, 0.5, 1.6);
+    // bubbles, and climbing out where it is shallow
+    if (Math.random() < dt * (wz - this.pos.z > 2 ? 4 : 0)) g.fx.sparkle(this.pos.clone().add(V(0, 0, 1.6)), [0.8, 0.95, 1], { n: 1, speed: 0.4, size: 0.07, grav: -3, life: [1.2, 2] });
+    if (wz - g2 < 1.25 && wz < 1e3) { this.pos.z = g2; this.onGround = true; this.vz = 0; this.fallTop = this.pos.z; this.anim.stop(0.2); this._toMove(); }
+    else if (inp.pressed.has('jump') && nearSurf && wz - g2 < 2.2) { this._toMove(); this.anim.stop(0.1); this.vz = 7; this.onGround = false; }
+    this.fallTop = this.pos.z;
+    if (!g.region) g.ocean?.nearCave?.(this.pos) && g.enterMaze(g.ocean.nearCave(this.pos));
+  }
+
+  // ---------------------------------------------------------------- vines in the chasms
+  _startClimb(v) {
+    this.vine = v; this.setState('climb'); this.vel.set(0, 0, 0); this.vz = 0; this.jbuf = 0;
+    this.pos.x = v.x + Math.cos(v.away) * 0.45; this.pos.y = v.y + Math.sin(v.away) * 0.45;
+    this.pos.z = clamp(this.pos.z, v.z0, v.z1 - 0.3);
+    this.h = headingOf(-Math.cos(v.away), -Math.sin(v.away));
+    this.anim.play('climb', { loop: true, fade_in: 0.12, fade_out: 0.2, tag: 'climb' });
+    this.g.audio.play('step', 0.5);
+  }
+  _climb(dt, inp, want) {
+    const v = this.vine, g = this.g;
+    const up = clamp(inp.my + (inp.held.has('jump') ? 1 : 0) - (inp.held.has('roll') ? 1 : 0), -1, 1);
+    this.pos.z += up * 3.4 * dt;
+    if (this.anim.action) this.anim.action.speed = up === 0 ? 0 : Math.sign(up) * 1.1;
+    this.fallTop = this.pos.z; this.onGround = false;
+    if (this.pos.z >= v.z1 - 0.2) {
+      // pull up over the rim of the cap above
+      const t = v.top, a = Math.atan2(t.y - v.y, t.x - v.x), into = Math.min(1.2, t.r * 0.6);
+      this.mFrom = this.pos.clone(); this.mTo = V(v.x + Math.cos(a) * into, v.y + Math.sin(a) * into, t.z);
+      this.anim.stop(0.15); this.setState('mantle'); return;
+    }
+    if (this.pos.z <= v.z0 + 0.02 && up < 0) { this.pos.z = v.z0; this.anim.stop(0.15); this._toMove(); this.onGround = true; return; }
+    if (inp.pressed.has('roll') && up >= 0 || (this.stT > 0.25 && inp.pressed.has('jump') && inp.my < -0.3)) {
+      this.anim.stop(0.15); this._toMove(); this.vel.set(Math.cos(v.away) * 3.5, Math.sin(v.away) * 3.5, 0); this.vz = 4; this.knock.set(0, 0, 0);
+    }
   }
 
   _spend(cost) {
@@ -235,6 +439,8 @@ export class Player {
     const tgt = this.lockTarget || this.g.bestMeleeTarget(this.pos, wl < 0.2 ? this.forward() : wish);
     if (tgt) { const d = tgt.hitCenter().sub(this.pos); if (d.length() < 5) this.h = headingOf(d.x, d.y); }
     else if (wl > 0.2) this.h = headingOf(wish.x, wish.y);
+    const chain = this.state === 'slash';
+    this.comboIdx = spin ? 2 : chain ? 1 : 0;
     this.swingHit = new Set(); this.comboQueued = false; this.weapons(false); this.abuf = null;
     if (spin) {
       this.setState('spin');
@@ -242,30 +448,71 @@ export class Player {
       this.g.audio.play('spin', 0.8); this.spinVis = 0;
     } else {
       this.setState('slash');
-      this.anim.play('slash', { start: SLASH.start, end: SLASH.end, speed: SLASH.speed, fade_in: 0.05, fade_out: 0.2, tag: 'melee' });
-      this.g.audio.play('swing', 0.7, rand(0.95, 1.08));
+      // the second swing comes back the other way, a touch quicker
+      this.anim.play('slash', { start: SLASH.start + (this.comboIdx ? 4 : 0), end: SLASH.end, speed: SLASH.speed * (this.comboIdx ? 1.15 : 1), fade_in: 0.05, fade_out: 0.2, tag: 'melee' });
+      this.g.audio.play('swing', 0.7, rand(0.95, 1.08) * (this.comboIdx ? 1.12 : 1));
     }
     this._trailDone = false;
   }
-  _meleeHits(spec, kind) {
+  _meleeHits(spec, kind, swim = false) {
     const fr = this.anim.frame();
     if (fr < spec.hit[0] || fr > spec.hit[1]) return;
+    const def = ITEMS[this.meleeId] || ITEMS.sword, col = def.trail || [1, 0.95, 0.8];
     if (!this._trailDone) {
       this._trailDone = true;
-      if (kind === 'slash') this.g.fx.slash(this.pos, this.visH, { radius: 2.1, a0: -60, a1: 120, dur: 0.22, z: 1.1, tilt: -12 });
-      else this.g.fx.slash(this.pos, this.visH, { radius: 2.6, a0: 0, a1: 340, dur: 0.32, z: 0.9, width: 0.7 });
+      if (kind === 'slash') this.g.fx.slash(this.pos, this.visH, { radius: 2.1 + (def.reach || 0), a0: this.comboIdx === 1 ? 120 : -60, a1: this.comboIdx === 1 ? -60 : 120, dur: 0.22, z: 1.1, tilt: this.comboIdx === 1 ? 12 : -12, color: col });
+      else this.g.fx.slash(this.pos, this.visH, { radius: 2.6 + (def.reach || 0), a0: 0, a1: 340, dur: 0.32, z: 0.9, width: 0.7, color: col });
     }
-    const reach = kind === 'slash' ? 2.55 : 2.9, dmg = kind === 'slash' ? P.slash_dmg : P.spin_dmg, fwd = this.forward();
+    const reach = (kind === 'slash' ? 2.55 : 2.9) + (def.reach || 0);
+    const dmg = (kind === 'slash' ? P.slash_dmg * (this.comboIdx === 1 ? 1.25 : 1) : P.spin_dmg) * (def.dmg || 1), fwd = this.forward();
     for (const t of this.g.hittables()) {
       if (this.swingHit.has(t) || !t.alive || t.meleeOk === false) continue;
       const c = t.hitCenter(), d = V(c.x - this.pos.x, c.y - this.pos.y, 0);
-      if (d.length() - t.hitRadius > reach || Math.abs(c.z - (this.pos.z + 1)) > 2.2 + t.hitRadius) continue;
+      if (d.length() - t.hitRadius > reach || Math.abs(c.z - (this.pos.z + 1)) > (swim ? 2.6 : 2.2) + t.hitRadius) continue;
       if (kind === 'slash' && d.length() > 0.3 && d.clone().normalize().dot(fwd) < -0.15) continue;
       this.swingHit.add(t);
       const dd = d.length() > 1e-3 ? d.clone().normalize() : d.clone();
       t.takeHit(dmg, dd, 'sword');
       this.g.onMeleeConnect(c, t);
     }
+    // rocks crumble under the blade
+    if (!this.g.region && !swim && this.g.world.rocksNear) {
+      for (const rk of this.g.world.rocksNear(this.pos.x + fwd.x * 1.2, this.pos.y + fwd.y * 1.2, reach * 0.7)) {
+        const d = V(rk.x - this.pos.x, rk.y - this.pos.y, 0);
+        if (kind === 'slash' && d.length() > 0.5 && d.normalize().dot(fwd) < 0) continue;
+        if (Math.abs(rk.z - this.pos.z) > 2.5) continue;
+        this.g.world.crumble(rk); this.g.hitstop(0.05);
+      }
+    }
+  }
+  _startSlam() {
+    this.setState('slam'); this.slamLanded = false; this.weapons(false); this.lockTarget = this.lockTarget;
+    this.anim.play('jumpatk', { ...SLAM_AIR, fade_in: 0.05, fade_out: 0.2, hold: true, tag: 'slam' });
+    this.vz = 4; this.g.audio.play('spin', 0.7, 0.8);
+  }
+  _slamImpact() {
+    const g = this.g, c = this.pos.clone();
+    this.slamLanded = true; this.stT = 0; this.vel.multiplyScalar(0.1);
+    this.anim.play('jumpatk', { ...SLAM_HIT, fade_in: 0.03, fade_out: 0.2, tag: 'slam' });
+    const fall = Math.max(0, this.fallTop - c.z), R = 4.2 + Math.min(1.5, fall * 0.15), def = ITEMS[this.meleeId] || ITEMS.sword;
+    const dmg = (4 + Math.min(3, fall * 0.3)) * (def.dmg || 1);
+    g.fx.shockwave(V(c.x, c.y, c.z + 0.12), { r_max: R, dur: 0.45, color: [1, 0.75, 0.4] });
+    g.fx.burst(c, [0.62, 0.48, 0.34], { n: 26, speed: 8, size: 0.22, up: 7 });
+    g.fx.dust(c, 14);
+    g.audio.play('boom', 0.9, 1.25); g.audio.play('crumble', 0.7); g.camrig.shake(0.55); g.hitstop(0.08);
+    for (const t of g.hittables()) {
+      if (!t.alive) continue;
+      const tc = t.hitCenter(), d = V(tc.x - c.x, tc.y - c.y, 0), L = d.length();
+      if (L - (t.hitRadius || 0.5) > R || Math.abs(tc.z - c.z) > 3) continue;
+      t.takeHit(dmg * (1 - 0.4 * clamp(L / R, 0, 1)), L > 1e-3 ? d.normalize() : d, 'sword');
+    }
+    if (!g.region && g.world.rocksNear) for (const rk of g.world.rocksNear(c.x, c.y, R)) if (Math.abs(rk.z - c.z) < 3) g.world.crumble(rk);
+  }
+  _startDig() {
+    const g = this.g, why = g.canDig(this.pos);
+    if (why !== true) { g.banner('', why, 1.4, true); g.audio.play('bad', 0.5); return; }
+    this.setState('dig'); this.digHits = 0; this.weapons(false);
+    this.anim.play('slash', { start: 14, end: 40, speed: 1.6, fade_in: 0.05, fade_out: 0.15, tag: 'dig' });
   }
   _startAim() {
     this.setState('aim'); this.aiming = true; this.aimReady = 0; this.weapons(true);
@@ -276,33 +523,51 @@ export class Player {
     this.setState('quickshot'); this.pendingShot = true; this.weapons(true);
     this.anim.play('shoot', { ...SHOOT_IN, fade_in: 0.06, fade_out: 0.2, hold: true, tag: 'bow' });
   }
-  _fire(direction) {
+  _fire(direction, aimed) {
+    const g = this.g, def = ITEMS[this.rangedId] || ITEMS.crossbow;
     let d = direction.clone().normalize();
     const start = this.muzzlePos();
-    if (this.aiming) { const hit = this.g.raycastAim(this.g.camrig.camPos(), d, 60); d = hit.sub(start).normalize(); }
-    this.g.combat.fireBolt(start, d);
-    this.shootCd = P.shoot_cd;
-    this.g.audio.play('shoot', 0.8, rand(0.95, 1.05));
-    this.g.camrig.shake(0.08);
+    // aimed: go exactly where the crosshair points (camera ray), bolts fly flat
+    if (aimed) { const hit = g.raycastAim(g.camrig.camPos(), g.camrig.aimDir(), def.hitscan ? 90 : 70); d = hit.sub(start).normalize(); }
+    if (def.hitscan) {
+      const spread = aimed ? 0.012 : 0.035;
+      d.x += rand(-spread, spread); d.y += rand(-spread, spread); d.z += rand(-spread, spread) * 0.6; d.normalize();
+      g.combat.hitscan(start, d, def.dmg);
+      g.audio.play('shoot', 0.45, rand(1.7, 1.9)); g.audio.play('thunk', 0.25, 2.2);
+      g.camrig.shake(0.035);
+    } else {
+      const n = def.multi || 1;
+      for (let i = 0; i < n; i++) {
+        const a = (i - (n - 1) / 2) * 5 * RAD, c = Math.cos(a), s = Math.sin(a);
+        const di = V(d.x * c - d.y * s, d.x * s + d.y * c, d.z);
+        g.combat.fireBolt(start, di, { speed: def.speed || 62, grav: aimed ? 0 : 2.5, dmg: def.dmg });
+      }
+      g.audio.play('shoot', 0.8, rand(0.95, 1.05) * (n > 1 ? 0.85 : 1));
+      g.camrig.shake(0.08);
+    }
+    this.shootCd = def.cd || P.shoot_cd;
   }
-  takeDamage(n, src = null, knock = 7) {
+  takeDamage(n, src = null, knock = 7, raw = false) {
     if (this.state === 'dead' || this.state === 'cine' || this.inv > 0 || this.god) return false;
     if (this.state === 'roll' && P.roll_iframes[0] <= this.stT && this.stT <= P.roll_iframes[1]) return false;
-    n *= C.ENEMY_DMG;
+    if (!raw) n *= C.ENEMY_DMG;
     this.hp -= n; this.inv = P.inv_time;
     let d = V();
     if (src) { d = V(this.pos.x - src.x, this.pos.y - src.y, 0); if (d.length() > 1e-3) d.normalize(); }
-    this.knock = d.multiplyScalar(knock); this.vz = Math.max(this.vz, 3.5); this.onGround = false;
+    this.knock = d.multiplyScalar(knock);
     const g = this.g;
     g.audio.play('hurt', 0.9); g.camrig.shake(0.45); g.hitstop(0.07);
     g.fx.burst(this.pos.clone().add(V(0, 0, 1.1)), [0.95, 0.55, 0.35], { n: 8, speed: 4, size: 0.12 });
     g.onPlayerHurt(n);
-    this.aiming = false; this.weapons(false);
+    this.aiming = false;
+    if (this.state === 'swim' || this.state === 'climb') { if (this.hp <= 0) { this.hp = 0; this._die(); } return true; }
+    this.vz = Math.max(this.vz, 3.5); this.onGround = false;
+    this.weapons(false);
     if (this.hp <= 0) { this.hp = 0; this._die(); }
     else { this.setState('hurt'); this.anim.play('hit', { ...HIT, fade_in: 0.04, fade_out: 0.2, tag: 'hurt' }); }
     return true;
   }
-  heal(n) { this.hp = Math.min(P.max_hp, this.hp + n); }
+  heal(n) { this.hp = Math.min(this.maxHp, this.hp + n); }
   _die() {
     this.setState('dead'); this.deaths++; this.deadT = 0; this.lockTarget = null;
     this.anim.play('hit', { start: 0, end: 46, speed: 1.2, fade_in: 0.05, hold: true, tag: 'dead' });
@@ -312,14 +577,16 @@ export class Player {
     this.deadT += dt;
     const k = ss(0.2, 0.9, this.deadT);
     this.squash.rotation.x = -80 * k * RAD; this.squash.position.z = 0.3 * k;
-    this._integrate(dt, V(), 0);
+    if (this.g.waterZ(this.pos.x, this.pos.y) - this.pos.z < 1) this._integrate(dt, V(), 0);
     if (this.deadT > 2.6) this.respawn();
   }
   respawn() {
     this.squash.rotation.x = 0; this.squash.position.z = 0;
-    this.hp = P.max_hp; this.stamina = P.stamina; this.inv = 1.5;
+    this.hp = this.maxHp; this.stamina = P.stamina; this.inv = 1.5;
     this.anim.stop(0.1);
-    this.teleport(this.checkpoint.x, this.checkpoint.y);
+    const R = this.g.region;
+    if (R) { const s = R.spawn(); this.teleport(s.x, s.y, s.h, s.z); }
+    else this.teleport(this.checkpoint.x, this.checkpoint.y);
     this._toMove();
     this.g.onPlayerRespawn();
   }
@@ -328,7 +595,7 @@ export class Player {
     const g = this.g;
     const acc = this.onGround ? P.accel : P.air_accel;
     if (this.state === 'roll') this.vel.copy(wantV);
-    else if (['slash', 'spin', 'aim', 'aim_out', 'quickshot', 'hurt', 'dead', 'cine'].includes(this.state)) {
+    else if (['slash', 'spin', 'aim', 'aim_out', 'quickshot', 'hurt', 'dead', 'cine', 'slam', 'dig'].includes(this.state)) {
       const k = 1 - Math.exp(-dt * (this.onGround ? 14 : 2));
       this.vel.add(wantV.clone().sub(this.vel).multiplyScalar(k));
     } else {
@@ -339,52 +606,50 @@ export class Player {
       if (m > step) dv.multiplyScalar(step / m);
       this.vel.add(dv);
     }
-    let gh = height(this.pos.x, this.pos.y), depth = C.WATER_Z - gh;
-    const slow = depth > 0.15 ? 0.55 : 1;
+    let gh = g.ground(this.pos.x, this.pos.y, this.pos.z + 0.6), wz = g.waterZ(this.pos.x, this.pos.y), depth = wz - gh;
+    const slow = depth > 0.15 && this.onGround ? 0.55 : 1;
     const move = this.vel.clone().multiplyScalar(slow).add(this.knock).multiplyScalar(dt);
     this.knock.multiplyScalar(Math.exp(-dt * 6));
     let nx = this.pos.x + move.x, ny = this.pos.y + move.y;
-    [nx, ny] = g.world.col.push(nx, ny, P.radius);
-    [nx, ny] = g.applyBarriers(nx, ny, P.radius);
+    [nx, ny] = g.pushXY(nx, ny, this.pos.z, P.radius);
     if (!cine) [nx, ny] = this._ledgeBlock(nx, ny);
     this.pos.x = nx; this.pos.y = ny;
     this.vz -= P.gravity * dt;
     this.pos.z += this.vz * dt;
-    gh = height(this.pos.x, this.pos.y);
+    const cz = g.ceil(this.pos.x, this.pos.y, this.pos.z);
+    if (this.pos.z + 1.85 > cz && cz < 1e8) { this.pos.z = Math.max(cz - 1.85, this.pos.z - 0.5); this.vz = Math.min(this.vz, 0); }
+    gh = g.ground(this.pos.x, this.pos.y, this.pos.z + 0.6);
     const was = this.onGround;
+    if (!this.onGround) this.fallTop = Math.max(this.fallTop, this.pos.z);
     if (this.pos.z <= gh) {
       if (!was && this.airT > 0.12) this._land(this.vz);
       this.pos.z = gh; this.vz = 0; this.onGround = true; this.airT = 0;
+      this.fallTop = gh;
     } else if (this.pos.z - gh < 0.25 && this.vz <= 0 && was) {
-      this.pos.z = gh; this.vz = 0;
+      this.pos.z = gh; this.vz = 0; this.fallTop = gh;
     } else {
       if (was) this.coyote = P.coyote;
       this.onGround = false; this.airT += dt;
       if (this.airT > 0.25 && this.state === 'move' && !this.anim.busy('air'))
         this.anim.play('jump', { start: 56, end: 60, speed: 1, fade_in: 0.2, fade_out: 0.15, hold: true, lift_cancel: true, tag: 'air' });
     }
-    depth = C.WATER_Z - gh;
-    if (depth > 1.25 && !cine && this.state !== 'dead') {
-      g.fx.burst(V(this.pos.x, this.pos.y, C.WATER_Z), [0.6, 0.85, 0.9], { n: 14, speed: 4, size: 0.14 });
-      g.audio.play('squish', 0.8);
-      this.teleport(this.lastSafe.x, this.lastSafe.y);
-      if (!this.god) { this.hp -= 1; this.inv = 1; if (this.hp <= 0) { this.hp = 0; this._die(); } }
-      g.banner('Splash!', 'Antler-1 does not swim. Back to dry clay.', 1.6);
-    } else if (this.onGround && depth < 0.05) {
+    wz = g.waterZ(this.pos.x, this.pos.y); depth = wz - gh;
+    if (!cine && this.state !== 'dead' && depth > 1.45 && this.pos.z < wz - 1.05) { this._startSwim(); return; }
+    if (this.onGround && depth < 0.05) {
       this.safeT += dt;
       if (this.safeT > 0.5) { this.safeT = 0; this.lastSafe.copy(this.pos); }
     }
     if (this.onGround && depth > 0.1 && this.vel.length() > 2 && Math.random() < dt * 12)
-      g.fx.burst(V(this.pos.x, this.pos.y, C.WATER_Z + 0.05), [0.7, 0.9, 0.95], { n: 2, speed: 2, size: 0.08, up: 2.5 });
+      g.fx.burst(V(this.pos.x, this.pos.y, wz + 0.05), [0.7, 0.9, 0.95], { n: 2, speed: 2, size: 0.08, up: 2.5 });
   }
   _ledgeBlock(nx, ny) {
     const dx = nx - this.pos.x, dy = ny - this.pos.y, dist = Math.hypot(dx, dy);
     if (dist < 1e-5) return [nx, ny];
-    const ux = dx / dist, uy = dy / dist, feet = this.pos.z;
+    const ux = dx / dist, uy = dy / dist, feet = this.pos.z, gr = (x, y) => this.g.ground(x, y, feet + 0.6);
     const ok = (x, y, vx, vy) => {
-      const hn = height(x, y);
+      const hn = gr(x, y);
       if (hn > feet + (this.onGround ? 0.45 : 0.06)) return false;
-      return height(x + vx * 0.35, y + vy * 0.35) - Math.max(feet, hn) < 0.6;
+      return gr(x + vx * 0.35, y + vy * 0.35) - Math.max(feet, hn) < 0.6;
     };
     if (ok(nx, ny, ux, uy)) return [nx, ny];
     if (Math.abs(dx) > 1e-5 && ok(nx, this.pos.y, dx > 0 ? 1 : -1, 0)) return [nx, this.pos.y];
@@ -392,11 +657,22 @@ export class Player {
     return [this.pos.x, this.pos.y];
   }
   _land(vz) {
-    if (this.anim.busy('air') || (this.anim.action && this.anim.action.tag === 'air'))
+    const fall = this.fallTop - this.pos.z;
+    if (this.state === 'slam') { this._slamImpact(); }
+    else if (this.anim.busy('air') || (this.anim.action && this.anim.action.tag === 'air'))
       this.anim.play('jump', { ...JUMP_LAND, fade_in: 0.04, fade_out: 0.16, lift_cancel: true, tag: 'land' });
     this.landSquash = clamp(-vz / 40, 0.04, 0.22);
     this.g.audio.play('land', 0.5 + Math.min(0.5, -vz / 30));
     this.g.fx.dust(this.pos, 7);
+    // long drops hurt (a ground slam lands safely from a little higher)
+    const safe = FALL_SAFE + (this.state === 'slam' ? 2.5 : 0);
+    if (fall > safe && !this.god) {
+      const n = 1 + (fall - safe) * 0.6;
+      this.inv = 0;
+      this.takeDamage(n, null, 0, true);
+      this.g.banner('', fall > 14 ? 'A brutal fall!' : 'Ouch, a long drop.', 1.1, true);
+    }
+    this.fallTop = this.pos.z;
   }
   _visual(dt) {
     const hs = Math.hypot(this.vel.x, this.vel.y);
@@ -405,10 +681,15 @@ export class Player {
     this.visH = approachAngle(this.visH, this.h, 30, dt);
     this.holder.rotation.z = (this.visH + this.spinVis) * RAD;
     const lean = this.state === 'move' ? clamp(wrapDeg(this.h - this.visH) * 0.15, -8, 8) : 0;
-    if (this.state !== 'dead') this.squash.rotation.y = damp(this.squash.rotation.y, -lean * RAD, 8, dt);
+    if (this.state !== 'dead') {
+      this.squash.rotation.y = damp(this.squash.rotation.y, -lean * RAD, 8, dt);
+      const sw = this.state === 'swim' ? (this.swimAnim === 'swim' ? this.swimPitch : this.swimPitch * 0.3) : 0;
+      this.squash.rotation.x = damp(this.squash.rotation.x, sw * RAD, 6, dt);
+      this.squash.position.z = this.state === 'swim' && this.swimAnim === 'swim' ? 0.9 : damp(this.squash.position.z, 0, 8, dt);
+    }
     this.landSquash = damp(this.landSquash, 0, 9, dt);
     let sq = this.landSquash;
-    if (!this.onGround && this.state !== 'roll') sq = -0.06 * clamp(this.vz / 8, -1, 1);
+    if (!this.onGround && this.state !== 'roll' && this.state !== 'swim' && this.state !== 'climb') sq = -0.06 * clamp(this.vz / 8, -1, 1);
     this.squash.scale.set(1 + sq * 0.5, 1 + sq * 0.5, 1 - sq);
     this.holder.visible = !(this.inv > 0 && this.state !== 'dead' && Math.floor(this.inv * 16) % 2 === 1) && !this.hidden;
     if (this.onGround && this.state === 'move' && hs > 1) {
@@ -839,11 +1120,32 @@ class Pickup {
 export class Combat {
   constructor(game) { this.g = game; this.proto = boltModel(); this.bolts = []; this.pickups = []; }
   _orient(b) { b.m.position.copy(b.pos); b.m.quaternion.setFromUnitVectors(V(0, 1, 0), b.vel.clone().normalize()); }
-  fireBolt(start, d) {
+  fireBolt(start, d, { speed = 62, grav = 2.5, dmg = P.bolt_dmg } = {}) {
     const m = this.proto.clone(); this.g.W.add(m);
-    const b = { m, pos: start.clone(), vel: d.clone().multiplyScalar(48), life: 1.8, stuck: false, stickT: 0 };
+    const b = { m, pos: start.clone(), vel: d.clone().multiplyScalar(speed), life: 1.8, stuck: false, stickT: 0, grav, dmg };
     this._orient(b);
     this.bolts.push(b);
+  }
+  // instant shot with a tracer: first enemy, wall or ground along the ray
+  hitscan(start, d, dmg) {
+    const g = this.g, maxd = 90;
+    let best = maxd, hit = null;
+    for (const t of g.hittables()) {
+      if (!t.alive) continue;
+      const oc = t.hitCenter().sub(start), u = oc.dot(d);
+      if (u < 0 || u > best) continue;
+      if (oc.clone().addScaledVector(d, -u).length() < t.hitRadius + 0.1) { best = u; hit = t; }
+    }
+    let s = 0.5;
+    while (s < best) {
+      const q = start.clone().addScaledVector(d, s);
+      if (q.z < groundAt(q.x, q.y, q.z + 0.3) || g.region?.solid(q.x, q.y, q.z)) { best = s; hit = null; break; }
+      s += 0.5;
+    }
+    const end = start.clone().addScaledVector(d, best);
+    if (hit) { hit.takeHit(dmg, d.clone(), 'bolt'); g.fx.sparkle(end, [1, 0.8, 0.4], { n: 5, speed: 3 }); }
+    else if (best < maxd) g.fx.dust(end, 2);
+    g.fx.tracer?.(start, end);
   }
   dropHeart(pos) { this.pickups.push(new Pickup(this.g, V(pos.x, pos.y, pos.z + 0.5))); }
   clear() { for (const b of this.bolts) b.m.removeFromParent(); this.bolts = []; for (const p of this.pickups) p.root.removeFromParent(); this.pickups = []; }
@@ -858,7 +1160,7 @@ export class Combat {
       b.life -= dt;
       if (b.life <= 0) { b.m.removeFromParent(); return false; }
       const p0 = b.pos.clone();
-      b.vel.z -= 5 * dt;
+      b.vel.z -= b.grav * dt;
       const p1 = p0.clone().addScaledVector(b.vel, dt), seg = p1.clone().sub(p0), L2 = Math.max(seg.lengthSq(), 1e-9);
       let hit = null, best = 1e9;
       for (const t of g.hittables()) {
@@ -870,18 +1172,18 @@ export class Combat {
       }
       if (hit) {
         const q = p0.clone().addScaledVector(seg, best);
-        hit.takeHit(P.bolt_dmg, b.vel.clone().normalize(), 'bolt');
+        hit.takeHit(b.dmg, b.vel.clone().normalize(), 'bolt');
         g.fx.sparkle(q, [1, 0.85, 0.5], { n: 8, speed: 3 }); g.audio.play('thunk', 0.7);
         b.m.removeFromParent(); return false;
       }
-      const gh = height(p1.x, p1.y);
-      if (p1.z < gh) {
+      const gh = groundAt(p1.x, p1.y, p0.z + 0.5);
+      if (p1.z < gh || g.region?.solid(p1.x, p1.y, p1.z)) {
         b.pos.set(p1.x, p1.y, gh + 0.05); b.m.position.copy(b.pos); b.stuck = true;
         g.fx.dust(b.pos, 3); g.audio.play('thunk', 0.35);
         return true;
       }
       let blocked = false;
-      for (const c of g.world.col.near(p1.x, p1.y)) if (Math.hypot(p1.x - c[0], p1.y - c[1]) < c[2] && p1.z < gh + 5.5) { blocked = true; break; }
+      if (!g.region) for (const c of g.world.col.near(p1.x, p1.y, 0.2)) if (Math.hypot(p1.x - c[0], p1.y - c[1]) < c[2] && p1.z < gh + c[5]) { blocked = true; break; }
       b.pos.copy(p1); this._orient(b);
       if (blocked) { b.stuck = true; g.audio.play('thunk', 0.4); }
       return true;

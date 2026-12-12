@@ -105,9 +105,9 @@ void main() {
 }`;
 
 // ---------------------------------------------------------------- water
-const WATER_VS = `uniform float env_time; varying vec3 v_world; varying vec3 v_normal;
+const WATER_VS = `uniform float env_time; uniform vec2 offset; varying vec3 v_world; varying vec3 v_normal;
 void main() {
-  vec3 w = position; float t = env_time;
+  vec3 w = position; w.xy += offset; float t = env_time;
   float a = sin(w.x * 0.15 + t * 1.1) * 0.12 + sin(w.y * 0.21 - t * 0.9) * 0.10 + sin((w.x + w.y) * 0.4 + t * 1.7) * 0.04;
   float calm = 1.0 - 0.85 * (1.0 - smoothstep(70.0, 76.0, length(w.xy)));
   a *= calm; w.z += a;
@@ -119,11 +119,24 @@ void main() {
 }`;
 const WATER_FS = `uniform sampler2D heightmap; uniform float extent; uniform float water_z; uniform vec3 sun_dir; uniform vec3 sun_col;
 uniform vec3 ambient; uniform vec3 sky_col; uniform vec3 fog_col; uniform float fog_density; uniform vec3 cam_pos; uniform float env_time;
+uniform vec3 under_col;
 varying vec3 v_world; varying vec3 v_normal;
 void main() {
   vec2 uv = v_world.xy / (2.0 * extent) + 0.5;
-  float h = -4.0;
-  if (uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0) h = texture2D(heightmap, uv).r * 20.0 - 4.0;
+  float h = -40.0;
+  if (uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0) h = texture2D(heightmap, uv).r;
+  if (!gl_FrontFacing) {
+    // seen from below: a bright window straight up, murky green-blue toward the edges
+    vec3 v = normalize(cam_pos - v_world);
+    vec3 n = normalize(v_normal + vec3(sin(v_world.x * 1.1 + env_time * 1.7), cos(v_world.y * 0.9 - env_time * 1.3), 0.0) * 0.08);
+    float up = clamp(-v.z, 0.0, 1.0);
+    vec3 col = mix(under_col * 1.4, sky_col * 0.9 + sun_col * 0.12 + ambient * 0.5, smoothstep(0.55, 0.95, up));
+    col += sun_col * pow(max(dot(-n, normalize(sun_dir)), 0.0), 40.0) * 0.6 * up;
+    float dist = length(cam_pos - v_world);
+    col = mix(fog_col, col, clamp(exp(-dist * fog_density), 0.0, 1.0));
+    gl_FragColor = vec4(col, 0.92);
+    return;
+  }
   float depth = water_z - h; float t = env_time;
   vec3 col = mix(vec3(0.02, 0.62, 0.62), vec3(0.01, 0.26, 0.55), smoothstep(0.2, 2.2, depth));
   float inl = 1.0 - smoothstep(70.0, 76.0, length(v_world.xy));
@@ -224,7 +237,7 @@ void main() { vec3 c = texture2D(src, vUv).rgb * 0.2270270270;
   c += texture2D(src, vUv + dir * 3.2307692308).rgb * 0.0702702703; c += texture2D(src, vUv - dir * 3.2307692308).rgb * 0.0702702703;
   gl_FragColor = vec4(c, 1.0); }`;
 const FINAL_FS = `uniform sampler2D tex; uniform sampler2D bloom1; uniform sampler2D bloom2; uniform sampler2D depth_tex;
-uniform float bloom_k; uniform float grain_k; uniform float vignette_k; uniform float letterbox; uniform float flash; uniform vec3 grade;
+uniform float bloom_k; uniform float grain_k; uniform float vignette_k; uniform float letterbox; uniform float pillar; uniform float fade; uniform float flash; uniform vec3 grade;
 uniform float sat_k; uniform float split_k; uniform float contrast_k; uniform float env_time; uniform vec2 texel; uniform float ink_k;
 uniform float cam_near; uniform float cam_far; varying vec2 vUv;
 vec3 filmic(vec3 c) { c = max(vec3(0.0), c - vec3(0.004)); return (c * (6.2 * c + 0.5)) / (c * (6.2 * c + 1.7) + 0.06); }
@@ -253,7 +266,8 @@ void main() {
   o *= 1.0 - vignette_k * dot(q, q) * 1.6;
   o += (rnd(vUv * 731.0) - 0.5) * grain_k;
   o = mix(o, vec3(1.0), flash);
-  if (abs(q.y) > 0.5 - letterbox) o = vec3(0.0);
+  o = mix(o, vec3(0.0), fade);
+  if (abs(q.y) > 0.5 - letterbox || abs(q.x) > 0.5 - pillar) o = vec3(0.0);
   gl_FragColor = vec4(o, 1.0);
 }`;
 
@@ -269,7 +283,7 @@ export class Post {
     this.mBlur = mk(BLUR_FS, { src: { value: null }, dir: { value: new THREE.Vector2() } });
     this.u = {
       tex: { value: null }, bloom1: { value: null }, bloom2: { value: null }, depth_tex: { value: null },
-      bloom_k: { value: 0.8 }, grain_k: { value: 0.032 }, vignette_k: { value: 0.9 }, letterbox: { value: 0 }, flash: { value: 0 },
+      bloom_k: { value: 0.8 }, grain_k: { value: 0.032 }, vignette_k: { value: 0.9 }, letterbox: { value: 0 }, pillar: { value: 0 }, fade: { value: 0 }, flash: { value: 0 },
       grade: { value: new THREE.Vector3(1, 1, 1) }, sat_k: { value: 0.972 }, split_k: { value: 0.6 }, contrast_k: { value: 0.5 },
       env_time: { value: 0 }, texel: { value: new THREE.Vector2() }, ink_k: { value: 0.85 }, cam_near: { value: 0.15 }, cam_far: { value: 1200 },
     };
@@ -378,17 +392,21 @@ export class Atmosphere {
     const g = new THREE.PlaneGeometry(size, size, n - 1, n - 1);   // XY plane, z up in island space
     const pos = g.attributes.position;
     for (let i = 0; i < pos.count; i++) pos.setZ(i, C.WATER_Z);
-    // depth map: R = (h + 4) / 20 over [-extent, extent]
-    const N = TER.n, img = new Uint8Array(N * N * 4);
-    for (let i = 0; i < N * N; i++) { const v = clamp((TER.H[i] + 4) / 20, 0, 1) * 255; img[i * 4] = v; img[i * 4 + 3] = 255; }
-    const hm = new THREE.DataTexture(img, N, N, THREE.RGBAFormat);
+    // depth map over the island and its new shores: R = (h + 40) / 44 over [-extent, extent]
+    const N = 513, E = 256, img = new Uint16Array(N * N);
+    for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
+      const h = height(-E + j * (2 * E / (N - 1)), -E + i * (2 * E / (N - 1)));
+      img[i * N + j] = THREE.DataUtils.toHalfFloat(clamp(h, -60, 20));
+    }
+    const hm = new THREE.DataTexture(img, N, N, THREE.RedFormat, THREE.HalfFloatType);
     hm.magFilter = hm.minFilter = THREE.LinearFilter; hm.needsUpdate = true;
     this.waterU = {
-      heightmap: { value: hm }, extent: { value: -TER.x0 }, water_z: { value: C.WATER_Z }, sun_dir: { value: new THREE.Vector3() },
+      heightmap: { value: hm }, extent: { value: E }, water_z: { value: C.WATER_Z }, sun_dir: { value: new THREE.Vector3() },
       sun_col: { value: new THREE.Vector3() }, ambient: { value: new THREE.Vector3() }, sky_col: { value: new THREE.Vector3() },
       fog_col: { value: new THREE.Vector3() }, fog_density: { value: 0.004 }, cam_pos: { value: new THREE.Vector3() }, env_time: { value: 0 },
+      offset: { value: new THREE.Vector2() }, under_col: { value: new THREE.Vector3(0.02, 0.2, 0.24) },
     };
-    const w = new THREE.Mesh(g, new THREE.ShaderMaterial({ vertexShader: WATER_VS, fragmentShader: WATER_FS, uniforms: this.waterU, transparent: true, depthWrite: false }));
+    const w = new THREE.Mesh(g, new THREE.ShaderMaterial({ vertexShader: WATER_VS, fragmentShader: WATER_FS, uniforms: this.waterU, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
     w.frustumCulled = false; w.renderOrder = 5;
     this.g.W.add(w); this.water = w;
   }
@@ -398,7 +416,7 @@ export class Atmosphere {
     const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
     const cloud = (n, zlo, zhi, size, rmax, wander) => {
       const pts = [], seeds = [];
-      while (pts.length < n) {
+      for (let guard = 0; pts.length < n && guard < n * 50; guard++) {
         const x = (rnd() * 2 - 1) * rmax, y = (rnd() * 2 - 1) * rmax, h = height(x, y);
         if (h < 1.2 || Math.hypot(x, y) > rmax) continue;
         pts.push([x, y, h + zlo + rnd() * (zhi - zlo)]); seeds.push([rnd(), size * (0.6 + rnd() * 0.8)]);
@@ -408,8 +426,8 @@ export class Atmosphere {
       this.g.W.add(m);
       return m;
     };
-    this.fireflies = cloud(700, 0.3, 2.4, 0.09, 82, 1.6);
-    this.pollen = cloud(900, 0.6, 7.0, 0.035, 82, 2.4);
+    this.fireflies = cloud(1000, 0.3, 2.4, 0.09, 150, 1.6);
+    this.pollen = cloud(1300, 0.6, 7.0, 0.035, 150, 2.4);
   }
 
   addLantern(pos) { this.lanterns.push({ pos: new THREE.Vector3(...pos) }); }
@@ -425,7 +443,7 @@ export class Atmosphere {
     for (const k in this.moodTarget) this.mood[k] += (this.moodTarget[k] - this.mood[k]) * Math.min(1, dt * 1.2);
     this.mood.flash = Math.max(0, this.mood.flash - dt * 2.5);
     const t = this.time;
-    let [zen, hor, sunc, amb, fogd] = palette(t);
+    let [zen, hor, sunc, amb, fogd] = palette(t), fcol;
     const nk = this.nightK, mb = this.mood.boss, mp = this.mood.portal;
     if (mb > 0.001) {
       zen = lerpCol(zen, [0.10, 0.05, 0.10], mb * 0.6); hor = lerpCol(hor, [0.70, 0.28, 0.16], mb * 0.5);
@@ -435,6 +453,10 @@ export class Atmosphere {
       zen = lerpCol(zen, [0.10, 0.06, 0.30], mp * 0.7); hor = lerpCol(hor, [0.70, 0.45, 0.95], mp * 0.6);
       amb = lerpCol(amb, [0.24, 0.22, 0.40], mp * 0.5);
     }
+    // the far sea darkens 10% per hundred yards; caves and chasms have no sky at all
+    const D = g.ocean ? g.ocean.dark : 0, lit = 1 - D, R = g.region;
+    if (D > 0.001) { const f = (c) => c.map((v) => v * lit); zen = f(zen); hor = f(hor); sunc = f(sunc); amb = f(amb); }
+    if (R) { sunc = [0, 0, 0]; amb = R.ambient(); zen = hor = [0, 0, 0]; }
     const a = (t - 0.25) * Math.PI * 2, sz = Math.sin(a);
     const sunDir = new THREE.Vector3(Math.cos(a), 0.42, sz > 0 ? sz * 0.62 : sz).normalize();
     const moonDir = new THREE.Vector3(-sunDir.x, 0.25, -sunDir.z).normalize();
@@ -456,17 +478,29 @@ export class Atmosphere {
     // fog
     const mist = ss(0.20, 0.24, t) * (1 - ss(0.27, 0.34, t));
     const murk = [hor[0] * 0.45 + zen[0] * 0.5, hor[1] * 0.48 + zen[1] * 0.5, hor[2] * 0.5 + zen[2] * 0.5];
-    const fcol = lerpCol(murk, [murk[0] * 0.8 + 0.08, murk[1] * 0.8 + 0.09, murk[2] * 0.8 + 0.11], mist);
-    const dens = fogd + mist * 0.006;
-    g.scene.fog.color.setRGB(fcol[0], fcol[1], fcol[2]); g.scene.fog.density = dens;
+    fcol = lerpCol(murk, [murk[0] * 0.8 + 0.08, murk[1] * 0.8 + 0.09, murk[2] * 0.8 + 0.11], mist);
+    let dens = fogd + mist * 0.006;
+    let fc = fcol;
+    const cam0 = g.camPanda(), wz = g.waterZ ? g.waterZ(cam0.x, cam0.y) : C.WATER_Z, under = !R && cam0.z < wz - 0.05;
+    g.camUnder = under || (R && R.water);
+    if (R) { fc = R.fogColor(); dens = R.fogDensity(); }
+    else if (under) {
+      const dep = wz - cam0.z, k = Math.exp(-dep / 45) * lit * (0.35 + 0.65 * (1 - nk));
+      fc = [0.02 * k + 0.003 * lit, 0.20 * k + 0.004 * lit, 0.24 * k + 0.006 * lit]; dens = 0.05 + 0.05 * D;
+    } else if (D > 0) { fc = fc.map((v) => v * lit); dens += 0.012 * D; }
+    g.scene.fog.color.setRGB(fc[0], fc[1], fc[2]); g.scene.fog.density = dens;
+    fcol = fc;
     this.fogCol = fcol; this.fogDensity = dens;
     // sky + water
     const cam = g.camPanda();
-    this.sky.position.copy(cam);
+    this.sky.position.copy(cam); this.sky.visible = !R;
+    this.water.visible = !R;
+    { const st = 3.5; this.waterU.offset.value.set(Math.round(cam.x / st) * st, Math.round(cam.y / st) * st); }
+    this.waterU.under_col.value.set(0.02 * lit, 0.2 * lit, 0.24 * lit);
     const U = this.skyU;
     U.zenith.value.set(...zen); U.horizon.value.set(...hor); U.ground.value.set(hor[0] * 0.55, hor[1] * 0.5, hor[2] * 0.45);
     U.sun_dir.value.copy(sunDir); U.sun_col.value.set(sunc[0] * (1 - nk) * 0.6 + 0.02, sunc[1] * (1 - nk) * 0.6 + 0.02, sunc[2] * (1 - nk) * 0.6 + 0.03);
-    U.moon_dir.value.copy(moonDir); U.star_k.value = nk * (1 - mb * 0.6); U.aurora_k.value = mp;
+    U.moon_dir.value.copy(moonDir); U.star_k.value = nk * (1 - mb * 0.6) * lit; U.aurora_k.value = mp;
     U.storm_k.value = (1 - nk) * (1 - mp * 0.8); U.sky_time.value = CLOCK.t; U.env_time.value = CLOCK.envTime;
     const wu = this.waterU;
     wu.sun_dir.value.copy(lightDir); wu.sun_col.value.set(sunc[0] * fade, sunc[1] * fade, sunc[2] * fade);
@@ -476,23 +510,37 @@ export class Atmosphere {
     const day = (1 - nk) * (1 - mb);
     this.fireflies.material.uniforms.tint.value.set(1.6, 1.25, 0.45, nk * (1 - mp * 0.5));
     this.pollen.material.uniforms.tint.value.set(1.2, 1.1, 0.85, 0.55 * day);
-    this.fireflies.visible = nk > 0.02; this.pollen.visible = day > 0.02;
+    this.fireflies.visible = nk > 0.02 && !R; this.pollen.visible = day > 0.02 && !R;
     this.fireflies.material.uniforms.env_time.value = this.pollen.material.uniforms.env_time.value = CLOCK.envTime;
     // lanterns: light at dusk; the nearest few drive the real light pool
-    const lk = ss(0.25, 0.65, nk) + mb * 0.3;
-    const order = this.lanterns.slice().sort((A, B) => A.pos.distanceToSquared(f) - B.pos.distanceToSquared(f));
+    const lk = R ? 1 : ss(0.25, 0.65, nk) + mb * 0.3;
+    const order = (R ? R.lights : this.lanterns).slice().sort((A, B) => A.pos.distanceToSquared(f) - B.pos.distanceToSquared(f));
     this.pool.forEach((pl, i) => {
       const L = order[i];
       if (!L || lk < 0.02) { pl.intensity = 0; return; }
       const flick = 0.9 + 0.1 * Math.sin(CLOCK.envTime * 9 + L.pos.x);
-      pl.position.copy(L.pos); pl.color.setRGB(1.0, 0.72, 0.38); pl.intensity = 6 * lk * flick * 9;
+      pl.position.copy(L.pos);
+      if (L.col) { pl.color.setRGB(...L.col); pl.intensity = (L.k ?? 40) * flick; pl.distance = L.dist ?? 16; }
+      else { pl.color.setRGB(1.0, 0.72, 0.38); pl.intensity = 6 * lk * flick * 9; pl.distance = 16; }
     });
     if (this.glowMat) {
       const k = 0.25 + 3.2 * lk * (0.9 + 0.1 * Math.sin(CLOCK.envTime * 9));
       this.glowMat.color.setRGB(k, k * 0.62, k * 0.3);
     }
+    // the player's lamp: on in caves, underwater and the far dark; at the very bottom of the dark even it gives out
+    if (g.lamp && g.player) {
+      const pp = g.player.pos, deepK = g.player.state === 'swim' ? ss(2, 10, wz - pp.z) : 0;
+      const want = Math.max(R ? 1 : 0, deepK, ss(0.25, 0.5, D), nk * 0.35) * (1 - ss(0.88, 1, D));
+      this.lampK = (this.lampK || 0) + (want - (this.lampK || 0)) * Math.min(1, dt * 3);
+      const fw = g.player.forward();
+      // hung ahead and above, so it lights the way rather than blowing out Antler-1
+      g.lamp.position.set(pp.x + fw.x * 2.6, pp.y + fw.y * 2.6, pp.z + 2.4);
+      g.lamp.intensity = this.lampK * (R ? R.lampPower : 60) * 0.24;
+      g.lamp.distance = R ? 26 : 22;
+    }
     // post
     const pu = g.post.u;
-    pu.grade.value.set(0.99, 1.0, 1.01 + 0.06 * nk); pu.flash.value = this.mood.flash; pu.env_time.value = CLOCK.envTime;
+    if (g.camUnder) pu.grade.value.set(0.82, 1.0, 1.12); else pu.grade.value.set(0.99, 1.0, 1.01 + 0.06 * nk);
+    pu.flash.value = this.mood.flash; pu.env_time.value = CLOCK.envTime;
   }
 }

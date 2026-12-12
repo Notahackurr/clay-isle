@@ -5,6 +5,7 @@ import { GLTFLoader } from './GLTFLoader.js';
 import { MeshoptDecoder } from './meshopt_decoder.module.js';
 import { toonify, TILE_FREQ, TOON } from './look.js';
 import { clamp, ss, CLOCK } from './core.js';
+import { clone as skClone } from './SkeletonUtils.js';
 
 export const SIZES = {
   tree_round: ['z', 6.0], tree_autumn: ['z', 7.0], bush: ['z', 1.3], rocks: ['z', 1.7],
@@ -12,6 +13,10 @@ export const SIZES = {
   totem: ['z', 4.6], plate: ['xy', 2.6], pedestal: ['z', 1.15], palisade: ['z', 2.3],
   seal: ['z', 5.2], mudling: ['z', 1.05], reindeer: ['z', 2.6], pod: ['z', 3.0],
   sword: ['xy', 1.15], crossbow: ['xy', 0.95],
+  crab: ['xy', 1.6], beetle: ['xy', 1.5], bat: ['xy', 1.6], eel: ['xy', 1.8], fish: ['xy', 1.0],
+  chest: ['xy', 1.1], shovel: ['xy', 0.95], m4: ['xy', 0.95], csword: ['z', 1.25], rcrossbow: ['xy', 1.0],
+  fungus: ['z', 1], crystal: ['z', 1.2], kelp: ['z', 1.6], shrine: ['z', 4.2], gem: ['z', 0.4], stalag: ['z', 1.6], vine: ['z', 2.4],
+  hat1: ['xy', 0.5], hat2: ['xy', 0.55],
   relic_gear: ['z', 1.1], relic_feather: ['z', 1.2], relic_bell: ['z', 1.1], relic_crown: ['xy', 1.1], relic_heart: ['z', 1.15],
 };
 const LAY_FLAT = { plate: -90 };
@@ -161,7 +166,22 @@ export class Assets {
       const a = this.gltf[file].animations[0];
       if (a) clips[k] = a;
     }
+    (this.actorScale ||= {})[model] = s;
     return { holder, squash, pivot, act, scene: g.scene, clips, scale: s };
+  }
+  // an independent copy of a rigged character (own skeleton and materials), same scale as actor()
+  actorClone(model, anims) {
+    const g = this.gltf[model], s = this.actorScale[model];
+    const holder = node(), squash = node(holder), pivot = node(squash), act = node(pivot);
+    act.rotation.z = Math.PI;
+    const gl = new THREE.Group(); gl.rotation.x = Math.PI / 2; act.add(gl);
+    const sc = skClone(g.scene); gl.add(sc);
+    pivot.scale.setScalar(s);
+    ownMaterials(sc);
+    sc.traverse((m) => { if (m.isMesh) { m.castShadow = true; m.frustumCulled = false; } });
+    const clips = {};
+    for (const [k, file] of Object.entries(anims)) { const a = this.gltf[file].animations[0]; if (a) clips[k] = a; }
+    return { holder, squash, pivot, act, scene: sc, clips, scale: s };
   }
 }
 
@@ -216,8 +236,9 @@ export class AnimController {
     if (a) {
       if (!a.ending) {
         a.frame += dt * FPS * a.speed;
+        if (a.loop && a.frame < a.start) a.frame = a.end - ((a.start - a.frame) % Math.max(1, a.end - a.start));
         if (a.frame >= a.end) {
-          if (a.loop) a.frame = a.start + (a.frame - a.end);
+          if (a.loop) a.frame = a.start + ((a.frame - a.end) % Math.max(1, a.end - a.start));
           else if (a.hold) { a.frame = a.end; a.done = true; }
           else { a.frame = a.end; a.done = true; a.ending = true; }
         }

@@ -1,30 +1,199 @@
 // The island: terrain rebuilt from the height grid, baked foliage & lanterns, instanced Meshy props
 // with wind sway, colliders and lantern lights.
 import * as THREE from 'three';
-import { C, CLOCK, TER, Colliders } from './core.js';
+import { C, CLOCK, TER, Colliders, height, pathDist, hash2, vnoise, rng, ss } from './core.js';
 import { toonify, TILE_FREQ } from './look.js';
+import { colorAt } from './ocean.js';
 
 const srgb2lin = (v) => Math.pow(v / 255, 2.2);
 
 export class World {
-  constructor(game, data, bins, images) {
+  constructor(game, data, bins, images, changed) {
     this.g = game;
     this.col = new Colliders();
-    for (const [x, y, r] of data.colliders) this.col.add(x, y, r);
+    this.changed = changed;
+    this._tagColliders(data);
     this._terrain(images);
     this._geo(data, bins.geo, images);
+    this._scatter(data);
     this._props(data);
+    this._rockIndex(data);
+    this._newGrass();
     for (const p of data.lanterns) game.atmo.addLantern(p);
+  }
+
+  // colliders from the authored data, tagged by the prop they stand on; props that had none get footprints
+  _tagColliders(data) {
+    const props = data.props, used = new Set();
+    const tagOf = (x, y) => {
+      for (const [name, tag] of [['tree_round', 'tree'], ['tree_autumn', 'tree'], ['rocks', 'rock'], ['cliff', 'cliff'], ['bush', 'bush']])
+        for (const m of props[name] || []) if (Math.hypot(m[12] - x, m[13] - y) < 0.6) return tag;
+      return null;
+    };
+    this.rockCols = [];
+    for (const [x, y, r] of data.colliders) {
+      const tag = tagOf(x, y), c = this.col.add(x, y, r, tag);
+      if (tag === 'rock') this.rockCols.push(c);
+      if (tag === 'cliff') used.add(Math.round(x) + ',' + Math.round(y));
+    }
+    // the wreck: a row of circles along its keel
+    for (const m of props.shipwreck || []) {
+      const ax = m[0], ay = m[1], L = 9.0, cx = m[12], cy = m[13], n = 6;
+      for (let k = 0; k < n; k++) { const t = (k / (n - 1) - 0.5) * L * 0.86; this.col.add(cx + ax * t, cy + ay * t, 1.45, 'ship'); }
+    }
+    // cliffs that had no collider
+    for (const m of props.cliff || []) {
+      const s = Math.hypot(m[0], m[1], m[2]), x = m[12], y = m[13];
+      if (!this.col.near(x, y, 0.3).some((c) => c[3] === 'cliff' && Math.hypot(c[0] - x, c[1] - y) < 0.6)) this.col.add(x, y, 1.65 * s, 'cliff');
+    }
+  }
+
+  // more trees, bushes and rocks: a light fill on the old island, full forests on the new land
+  _scatter(data) {
+    const R = rng(4242), P = data.props, S = C.SITES;
+    const grid = new Map(), gk = (i, j) => i * 4099 + j;
+    const placed = { push([x, y]) { const k = gk(Math.floor(x / 4), Math.floor(y / 4)); (grid.get(k) || grid.set(k, []).get(k)).push([x, y]); } };
+    const near = (x, y, _l, d) => {
+      const i0 = Math.floor(x / 4), j0 = Math.floor(y / 4);
+      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (const [px, py] of grid.get(gk(i0 + a, j0 + b)) || []) if (Math.hypot(px - x, py - y) < d) return true;
+      return false;
+    };
+    for (const k in P) if (k !== 'shipwreck') for (const m of P[k]) placed.push([m[12], m[13]]);
+    const ok = (x, y, minD) => {
+      const h = height(x, y);
+      if (h < 1.15 || h > 10.5) return null;
+      const sl = Math.hypot(height(x + 1, y) - height(x - 1, y), height(x, y + 1) - height(x, y - 1)) / 2;
+      if (sl > 0.45) return null;
+      if (Math.hypot(x, y) < 26 || pathDist(x, y) < 3.2) return null;
+      for (const k in S) if (Math.hypot(S[k].x - x, S[k].y - y) < S[k].r + 7) return null;
+      for (const [px, py] of [[-24, 50], [-60, -12], [20, -32], [55, 40]]) if (Math.hypot(px - x, py - y) < 7) return null;
+      if (near(x, y, placed, minD)) return null;
+      return h;
+    };
+    const mat = (x, y, z, s, h) => {
+      const c = Math.cos(h), sn = Math.sin(h);
+      return [c * s, sn * s, 0, 0, -sn * s, c * s, 0, 0, 0, 0, s, 0, x, y, z, 1];
+    };
+    const add = (name, x, y, h, s, colR, tag) => {
+      (P[name] ||= []).push(mat(x, y, h - 0.12, s, R() * Math.PI * 2));
+      placed.push([x, y]);
+      if (colR) { const c = this.col.add(x, y, colR, tag); if (tag === 'rock') this.rockCols.push(c); }
+    };
+    let n = 0;
+    for (let t = 0; t < 26000 && n < 2600; t++) {
+      const a = R() * Math.PI * 2, r = 20 + Math.sqrt(R()) * 160, x = Math.cos(a) * r, y = Math.sin(a) * r;
+      const outer = Math.hypot(x, y) > 84 || this._isNewLand(x, y);
+      const dens = outer ? 1 : 0.22;
+      if (R() > dens) continue;
+      const forest = vnoise(x * 0.035, y * 0.035, 61);
+      const pick = R();
+      if (forest > 0.5 && pick < 0.42) { const h = ok(x, y, 3.4); if (h == null) continue; const s = 0.8 + R() * 0.55; add(forest > 0.66 ? 'tree_autumn' : 'tree_round', x, y, h, s, 0.55 * s, 'tree'); n++; }
+      else if (pick < 0.8) { const h = ok(x, y, 1.6); if (h == null) continue; add('bush', x, y, h, 1.1 + R() * 0.8, 0, null); n++; }
+      else { const h = ok(x, y, 2.2); if (h == null) continue; const s = 0.8 + R() * 0.9; add('rocks', x, y, h, s, 0.8 * s, 'rock'); n++; }
+    }
+  }
+  _isNewLand(x, y) {
+    const n = TER.n, j = Math.round((x - TER.x0) / TER.dx), i = Math.round((y - TER.x0) / TER.dx);
+    if (i < 0 || j < 0 || i >= n || j >= n) return true;
+    return !!this.changed[i * n + j];
+  }
+
+  // rock instances <-> their colliders, so a slash can crumble them
+  _rockIndex(data) {
+    const inst = this.inst.rocks; this.rocks = [];
+    if (!inst) return;
+    inst.base.forEach((m, i) => {
+      const x = m.elements[12], y = m.elements[13], s = Math.hypot(m.elements[0], m.elements[1], m.elements[2]);
+      let col = null, bd = 0.8;
+      for (const c of this.rockCols) { const d = Math.hypot(c[0] - x, c[1] - y); if (d < bd) { bd = d; col = c; } }
+      this.rocks.push({ i, x, y, z: m.elements[14], s, col, alive: true });
+    });
+    this._rockGrid = new Map();
+    for (const r of this.rocks) { const k = Math.floor(r.x / 8) + ',' + Math.floor(r.y / 8); (this._rockGrid.get(k) || this._rockGrid.set(k, []).get(k)).push(r); }
+  }
+  rocksNear(x, y, rad) {
+    const out = [];
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (const r of this._rockGrid?.get((Math.floor(x / 8) + a) + ',' + (Math.floor(y / 8) + b)) || [])
+      if (r.alive && Math.hypot(r.x - x, r.y - y) < rad + 0.8 * r.s) out.push(r);
+    return out;
+  }
+  crumble(r) {
+    if (!r.alive) return;
+    r.alive = false;
+    if (r.col) r.col[4] = false;
+    const inst = this.inst.rocks, [key, n] = inst.where[r.i], ch = inst.chunkOf[key], zero = new THREE.Matrix4().makeScale(0, 0, 0);
+    for (const ims of ch.levels) for (const im of ims) { im.setMatrixAt(n, zero); im.instanceMatrix.needsUpdate = true; }
+    const g = this.g, p = new THREE.Vector3(r.x, r.y, r.z + 0.6 * r.s);
+    g.fx.burst(p, [0.5, 0.48, 0.55], { n: 18, speed: 6, size: 0.24 * r.s, up: 6 });
+    g.fx.burst(p, [0.35, 0.32, 0.4], { n: 10, speed: 3.5, size: 0.4 * r.s, up: 3 });
+    g.fx.dust(p, 8);
+    g.audio.play('crumble', 0.9, 0.9 + Math.random() * 0.3); g.camrig.shake(0.15);
+    if (Math.random() < 0.18) g.items?.dropGem(p, 1);
+  }
+
+  // short grass tufts for the new land (the old island has its baked meadow)
+  _newGrass() {
+    const R = rng(99), blades = [], col = [];
+    const g0 = new THREE.BufferGeometry();
+    for (let b = 0; b < 7; b++) {
+      const a = R() * Math.PI * 2, r = R() * 0.25, x = Math.cos(a) * r, y = Math.sin(a) * r, h = 0.35 + R() * 0.35, w = 0.06, lean = (R() - 0.5) * 0.3, o = R() * Math.PI;
+      const dx = Math.cos(o) * w, dy = Math.sin(o) * w;
+      blades.push(x - dx, y - dy, 0, x + dx, y + dy, 0, x + lean, y + lean * 0.5, h);
+      const k = 0.75 + R() * 0.3;
+      col.push(0.08 * k, 0.16 * k, 0.03 * k, 0.08 * k, 0.16 * k, 0.03 * k, 0.32 * k, 0.45 * k, 0.1 * k);
+    }
+    g0.setAttribute('position', new THREE.Float32BufferAttribute(blades, 3));
+    g0.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    g0.computeVertexNormals();
+    const nrm = g0.attributes.normal; for (let i = 0; i < nrm.count; i++) nrm.setXYZ(i, 0, 0, 1);
+    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, side: THREE.DoubleSide });
+    toonify(mat, { weave: 0 });
+    const tiles = new Map(), T = 24, R2 = rng(7);
+    for (let t = 0; t < 60000; t++) {
+      const x = (R2() * 2 - 1) * 185, y = (R2() * 2 - 1) * 185;
+      if (!this._isNewLand(x, y)) continue;
+      const h = height(x, y);
+      if (h < 1.05 || h > 11) continue;
+      if (Math.hypot(height(x + 0.7, y) - height(x - 0.7, y), height(x, y + 0.7) - height(x, y - 0.7)) > 0.9) continue;
+      const k = Math.floor(x / T) + ',' + Math.floor(y / T);
+      (tiles.get(k) || tiles.set(k, []).get(k)).push([x, y, h, R2() * 6.28, 0.7 + R2() * 0.7]);
+    }
+    this.newGrass = [];
+    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), v = new THREE.Vector3(), sc = new THREE.Vector3();
+    for (const list of tiles.values()) {
+      const im = new THREE.InstancedMesh(g0, mat, list.length);
+      list.forEach(([x, y, h, a, s], i) => { e.set(0, 0, a); q.setFromEuler(e); im.setMatrixAt(i, m4.compose(v.set(x, y, h - 0.03), q, sc.set(s, s, s))); });
+      im.computeBoundingSphere(); im.receiveShadow = true; im.castShadow = false;
+      this.g.W.add(im);
+      const c = im.boundingSphere.center.clone();
+      this.newGrass.push({ im, n: list.length, c, r: im.boundingSphere.radius });
+    }
   }
 
   _terrain(images) {
     const n = TER.n, x0 = TER.x0, dx = TER.dx, H = TER.H;
     const pos = new Float32Array(n * n * 3), col = new Float32Array(n * n * 3), uv = new Float32Array(n * n * 2);
-    const img = images.terrainCol;
+    const img = images.terrainCol, ch = this.changed;
+    // palette sampled from the painted island, so the new land matches it
+    const acc = { sand: [0, 0, 0, 0], grass: [0, 0, 0, 0], rock: [0, 0, 0, 0] };
+    for (let k = 0; k < n * n; k += 7) {
+      if (ch[k]) continue;
+      const h = H[k], kind = h > 0.4 && h < 0.85 ? 'sand' : h > 2 && h < 6 ? 'grass' : h > 8 ? 'rock' : null;
+      if (!kind) continue;
+      const a = acc[kind]; a[0] += srgb2lin(img[k * 4]); a[1] += srgb2lin(img[k * 4 + 1]); a[2] += srgb2lin(img[k * 4 + 2]); a[3]++;
+    }
+    const avg = (a) => [a[0] / a[3], a[1] / a[3], a[2] / a[3]];
+    const sand = avg(acc.sand), grass = avg(acc.grass), rock = avg(acc.rock);
+    this.pal = { sand, grass, grass2: [grass[0] * 1.25, grass[1] * 1.08, grass[2] * 0.7], rock, mud: [0.035, 0.05, 0.06], weed: [0.05, 0.12, 0.05] };
+    const c3 = [0, 0, 0];
     for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
       const k = i * n + j, x = x0 + j * dx, y = x0 + i * dx;
       pos[k * 3] = x; pos[k * 3 + 1] = y; pos[k * 3 + 2] = H[k];
-      col[k * 3] = srgb2lin(img[k * 4]); col[k * 3 + 1] = srgb2lin(img[k * 4 + 1]); col[k * 3 + 2] = srgb2lin(img[k * 4 + 2]);
+      if (ch[k] || H[k] < -1.5) {
+        const gx = height(x + 0.5, y) - height(x - 0.5, y), gy = height(x, y + 0.5) - height(x, y - 0.5), nz = 1 / Math.hypot(gx, gy, 1);
+        colorAt(this.pal, x, y, H[k], nz, c3);
+        col[k * 3] = c3[0]; col[k * 3 + 1] = c3[1]; col[k * 3 + 2] = c3[2];
+      } else { col[k * 3] = srgb2lin(img[k * 4]); col[k * 3 + 1] = srgb2lin(img[k * 4 + 1]); col[k * 3 + 2] = srgb2lin(img[k * 4 + 2]); }
       uv[k * 2] = x / 6; uv[k * 2 + 1] = y / 6;
     }
     const g = new THREE.BufferGeometry();
@@ -42,6 +211,7 @@ export class World {
     const m = new THREE.MeshStandardMaterial({ vertexColors: true, map: images.clayAlb, normalMap: images.clayNrm, roughness: 0.92, metalness: 0 });
     m.normalScale.set(0.7, 0.7);
     toonify(m, { weave: 0 });
+    this.terrainMat = m;
     // split into tiles that share vertex data so the camera skips tiles out of view
     const T = 8, step = Math.ceil((n - 1) / T);
     this.terrain = new THREE.Group(); this.g.W.add(this.terrain);
@@ -203,6 +373,11 @@ export class World {
     for (const t of this.terrain.children) {
       const g = t.geometry, want = pos.distanceTo(t.userData.c) - t.userData.r < 30 ? g.userData.full : g.userData.coarse;
       if (g.index !== want) g.setIndex(want);
+    }
+    for (const gc of this.newGrass || []) {
+      const d = Math.max(0, pos.distanceTo(gc.c) - gc.r);
+      const f = d < 25 ? 1 : d < 50 ? 0.4 : d < 80 ? 0.12 : 0;
+      gc.im.visible = f > 0 && !this.g.region; gc.im.count = Math.floor(gc.n * f);
     }
     for (const gc of this.grass || []) {
       const d = Math.max(0, pos.distanceTo(gc.c) - gc.r);

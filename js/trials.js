@@ -1,8 +1,8 @@
 // The three trials, the Mudling Pit, relic pedestals, the summit seal and the sky-vortex extraction.
 import * as THREE from 'three';
 import { C, CLOCK, clamp, ss, lerp, headingOf, height, rand } from './core.js';
-import { node, colorScale, ownMaterials } from './assets.js';
-import { ringGeo, tubeGeo, discGeo, fxMesh, setFxScale } from './fx.js';
+import { node, colorScale, ownMaterials, AnimController } from './assets.js';
+import { ringGeo, tubeGeo, discGeo, fxMesh, setFxScale, clayMaterial } from './fx.js';
 import { toonify, FX_VERT, VORTEX_FS } from './look.js';
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
@@ -410,19 +410,30 @@ export class Extraction {
     this.light = game.vortexLight; this.light.position.set(0, 0, C.SUMMIT_H + 14);
     this.team = node(this.root);
     this.pod = game.assets.make('pod', this.team);
-    this.deer = [[-1.3, 4.2], [1.3, 4.2], [-1.3, 7.2], [1.3, 7.2]].map(([ox, oy], i) => {
-      const d = game.assets.make('reindeer', this.team, [ox, oy, 1.2]); d.rotation.order = 'ZXY';
-      return { d, ox, oy, ph: i * 1.3 };
+    // the hatch: a clay door on the pod's front face, hinged on its left edge
+    const pb = game.assets.box('pod'), pw = pb.max.x - pb.min.x, ph = pb.max.z - pb.min.z;
+    const dw = pw * 0.46, dh = ph * 0.52;
+    this.hinge = node(this.team); this.hinge.position.set(-dw / 2, pb.max.y * 0.86 + 0.04, ph * 0.12);
+    const dm = clayMaterial([0.42, 0.25, 0.14], 0.9);
+    const door = new THREE.Mesh(new THREE.BoxGeometry(dw, 0.1, dh).translate(dw / 2, 0.05, dh / 2), dm);
+    door.castShadow = true; this.hinge.add(door);
+    const rim = new THREE.Mesh(new THREE.BoxGeometry(dw * 0.75, 0.06, 0.12).translate(dw / 2, 0.12, dh * 0.8), toonify(new THREE.MeshStandardMaterial({ color: new THREE.Color(1, 0.75, 0.3), emissive: new THREE.Color(0.9, 0.55, 0.15), roughness: 0.5 }), { weave: 0 }));
+    this.hinge.add(rim);
+    this.hatchFront = pb.max.y * 0.86;
+    // the extraction team: three restyled Antler-1 units (frost, ember, moss)
+    const AN = { idle: 'deer_idle', walk: 'deer_walk', run: 'deer_run', jump: 'deer_jump', slash: 'deer_slash', hit: 'deer_hit' };
+    const pals = [[0.55, 0.8, 1.65], [1.6, 0.72, 0.45], [0.62, 1.4, 0.6]];
+    this.crew = pals.map((pal, i) => {
+      const rig = game.assets.actorClone('deer', AN);
+      this.root.add(rig.holder);
+      colorScale(rig.scene, ...pal);
+      const anim = new AnimController(rig, { walkSpeed: C.PLAYER.walk, runSpeed: C.PLAYER.run, walkRate: 1.55, runRate: 1.18 });
+      rig.holder.visible = false;
+      return { rig, anim, pal, i, pos: V(), h: 0, spd: 0 };
     });
-    const tm = toonify(new THREE.MeshStandardMaterial({ color: new THREE.Color(0.25, 0.2, 0.18), roughness: 0.9 }), { weave: 0 });
-    for (const ox of [-1.3, 1.3]) {
-      const t = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 6.2, 6).translate(0, 3.1, 0), tm);
-      t.position.set(ox * 0.6, 1, 2); t.rotation.x = 10 * RAD;
-      this.team.add(t);
-    }
     this.team.visible = false;
     game.hold(this.team);
-    this.state = 'closed'; this.t = 0; this.openK = 0;
+    this.state = 'closed'; this.t = 0; this.openK = 0; this.pillar = 0;
     this.land = V(0, 6, height(0, 6));
   }
   open() {
@@ -436,24 +447,90 @@ export class Extraction {
   }
   canBoard() {
     const p = this.g.player;
-    return this.state === 'landed' && p.alive && Math.hypot(p.pos.x - this.land.x, p.pos.y - this.land.y) < 3.8;
+    return this.state === 'landed' && p.alive && Math.hypot(p.pos.x - this.land.x, p.pos.y - this.land.y) < 4.6;
   }
-  prompt() { return this.canBoard() ? 'Board the pod' : null; }
+  prompt() { return this.canBoard() ? 'Signal the pod' : null; }
   interact() { if (this.canBoard()) { this.board(); return true; } return false; }
   board() {
-    const g = this.g;
-    this.state = 'boarding'; this.t = 0;
-    g.player.setState('cine'); g.player.lockTarget = null; g.mode = 'cine';
-    g.audio.play('jets', 1); g.audio.play('ok', 0.8);
+    const g = this.g, p = g.player;
+    this.state = 'cutscene'; this.t = 0;
+    p.setState('cine'); p.lockTarget = null; p.weapons(false); g.mode = 'cine';
+    // stand Antler-1 a few steps in front of the hatch, facing it
+    this.door = this._local(0, this.hatchFront, 0);
+    this.stand = this._local(0, this.hatchFront + 3.6, 0);
+    p.teleport(this.stand.x, this.stand.y, headingOf(this.door.x - this.stand.x, this.door.y - this.stand.y));
+    p.anim.stop(0.1);
+    g.audio.play('ok', 0.8);
   }
-  _place(pos, bank = 0, gallop = 1) {
+  _local(x, y, z) { const v = V(x, y, z); v.applyAxisAngle(V(0, 0, 1), this.team.rotation.z); return v.add(this.team.position); }
+  _place(pos, bank = 0) {
     this.team.position.copy(pos); this.team.rotation.order = 'ZXY'; this.team.rotation.y = bank * RAD;
-    const t = CLOCK.t;
-    for (const { d, ox, oy, ph } of this.deer) { d.position.set(ox, oy, 1.2 + Math.sin(t * 7 + ph) * 0.25 * gallop); d.rotation.x = Math.sin(t * 7 + ph + 0.8) * 8 * gallop * RAD; }
+  }
+  // --- the 9:16 boarding cutscene: the hatch swings open, the crew bursts out, grabs Antler-1 and hauls them in
+  _cutscene(dt) {
+    const g = this.g, p = g.player, t = this.t, prev = t - dt;
+    const at = (x) => prev < x && t >= x;
+    const D = this.door, S = this.stand, fwd = S.clone().sub(D).setZ(0).normalize(), side = V(-fwd.y, fwd.x, 0);
+    const look = (pos, tgt, fov, rate = 40) => { g.camrig.cine = { pos, look: tgt, fov, rate }; };
+    // hatch
+    const open = ss(0.45, 1.0, t) * (1 - ss(5.0, 5.6, t));
+    this.hinge.rotation.z = -112 * RAD * (open + Math.sin(ss(0.45, 1.0, t) * Math.PI) * 0.06);
+    if (at(0.5)) { g.audio.play('thunk', 0.9, 0.7); g.fx.dust(D, 10); g.camrig.shake(0.15); }
+    if (at(0.95)) { g.fx.burst(D.clone().add(V(0, 0, 1.3)), [1, 0.8, 0.5], { n: 16, speed: 5, size: 0.14, up: 3 }); g.audio.play('jets', 0.6, 1.4); }
+    // crew: burst out (hop), land around Antler-1, grab, haul back in
+    const slots = [side.clone().multiplyScalar(-1.25).addScaledVector(fwd, -0.4), side.clone().multiplyScalar(1.25).addScaledVector(fwd, -0.4), fwd.clone().multiplyScalar(1.3)];
+    this.crew.forEach((c, i) => {
+      const t0 = 1.0 + i * 0.16, k = ss(t0, t0 + 0.75, t);
+      const from = D.clone().addScaledVector(side, (i - 1) * 0.35).add(V(0, 0, 0.4));
+      const to = S.clone().add(slots[i]);
+      if (at(t0)) { c.rig.holder.visible = true; c.anim.play('jump', { start: 46, end: 86, speed: 1.5, fade_in: 0.02, fade_out: 0.15, tag: 'air' }); g.audio.play('jump', 0.6, 1.1 + 0.1 * i); }
+      if (at(t0 + 0.75)) { g.fx.dust(to, 6); g.audio.play('land', 0.5); }
+      if (at(2.55 + i * 0.08)) c.anim.play('slash', { start: 8, end: 34, speed: 1.6, fade_in: 0.05, fade_out: 0.2, hold: true, tag: 'grab' });
+      let pos;
+      if (t < 3.5) {
+        pos = from.clone().lerp(to, k); pos.z = lerp(from.z, height(to.x, to.y), k) + Math.sin(k * Math.PI) * 1.4;
+        c.h = headingOf(S.x - pos.x, S.y - pos.y);
+        if (t < t0) pos = from.clone();
+      } else {
+        // haul: everyone backs into the hatch, Antler-1 in tow
+        const kk = ss(3.5, 4.9, t);
+        const inside = D.clone().addScaledVector(fwd, -1.2).addScaledVector(side, (i - 1) * 0.3);
+        pos = to.clone().lerp(inside, kk); pos.z = height(pos.x, pos.y);
+        c.h = headingOf(S.x - D.x, S.y - D.y);
+        if (at(3.5)) c.anim.play('walk', { loop: true, speed: -1, fade_in: 0.1, fade_out: 0.2, tag: 'haul' });
+        if (kk >= 0.98) c.rig.holder.visible = false;
+      }
+      c.pos.copy(pos);
+      c.rig.holder.position.copy(pos); c.rig.holder.rotation.z = c.h * RAD;
+      c.anim.update(dt, 0);
+    });
+    // Antler-1: startled, then dragged in
+    if (at(1.15)) p.anim.play('hit', { start: 0, end: 22, speed: 1.4, fade_in: 0.05, fade_out: 0.2, tag: 'cine' });
+    if (at(2.6)) { g.audio.play('squish', 0.7, 1.3); g.camrig.shake(0.12); }
+    if (t >= 3.5) {
+      const kk = ss(3.5, 4.9, t), inside = D.clone().addScaledVector(fwd, -1.2);
+      const pp = S.clone().lerp(inside, kk);
+      p.pos.x = pp.x; p.pos.y = pp.y;
+      if (at(3.5)) p.anim.play('jump', { start: 52, end: 60, speed: 1, fade_in: 0.1, hold: true, tag: 'cine' });
+      if (kk >= 0.95) p.hidden = true;
+    }
+    if (at(5.55)) { g.audio.play('thunk', 1, 0.6); g.camrig.shake(0.2); }
+    // camera: a vertical frame, cut between four shots
+    const up = (z) => V(0, 0, z);
+    if (t < 1.05) look(D.clone().addScaledVector(fwd, 2.2).addScaledVector(side, 2.8).add(up(1.0)), D.clone().add(up(1.1)), 50);
+    else if (t < 2.4) look(S.clone().addScaledVector(fwd, 4.6).addScaledVector(side, -2.6).add(up(1.6)), lerpV(D, S, 0.55).add(up(1.2)), 54, 6);
+    else if (t < 3.5) look(S.clone().addScaledVector(fwd, -2.1).addScaledVector(side, 1.0).add(up(1.7)), S.clone().add(up(1.5)), 42, 40);
+    else if (t < 5.8) look(S.clone().addScaledVector(fwd, 5).addScaledVector(side, 3.4).add(up(2.6)), lerpV(D, S, 0.4).add(up(1.2)), 50, 5);
+    else look(D.clone().addScaledVector(fwd, 12).addScaledVector(side, 6).add(up(4)), this.team.position.clone().add(up(2)), 55, 2.5);
+    if (t > 5.9) { this.state = 'lift'; this.t = 0; g.audio.play('jets', 1); }
   }
   update(dt) {
-    if (this.state === 'closed') return;
     const g = this.g;
+    // 9:16 pillarbox while the crew does its thing
+    const want = (this.state === 'cutscene' || this.state === 'lift') ? Math.max(0, 0.5 - (innerHeight * 9 / 16) / innerWidth / 2) : 0;
+    this.pillar += (want - this.pillar) * Math.min(1, dt * 4);
+    g.post.u.pillar.value = this.pillar < 0.002 ? 0 : this.pillar;
+    if (this.state === 'closed') return;
     this.t += dt;
     const s = this.state;
     if (s === 'opening') {
@@ -464,28 +541,23 @@ export class Extraction {
       const p = V(this.land.x + Math.cos(a) * r, this.land.y + Math.sin(a) * r, lerp(SKY_Z - 2, this.land.z, k));
       const ahead = V(this.land.x + Math.cos(a - 0.2) * r * 0.97, this.land.y + Math.sin(a - 0.2) * r * 0.97, p.z);
       const d = ahead.sub(p);
-      this.team.rotation.z = (d.length() > 0.05 ? headingOf(d.x, d.y) : 180) * RAD;
-      this._place(p, -14 * (1 - k), 1 - 0.6 * k);
+      const hd = d.length() > 0.05 ? headingOf(d.x, d.y) : 180;
+      this.team.rotation.z = lerp(hd, 180, ss(0.75, 1, k)) * RAD;
+      this._place(p, -14 * (1 - k));
       if (this.t > 7) {
-        this.state = 'landed'; this.t = 0; this._place(this.land, 0, 0);
+        this.state = 'landed'; this.t = 0; this.team.rotation.z = Math.PI; this._place(this.land, 0);
         g.fx.dust(this.land, 14); g.camrig.shake(0.2); g.audio.play('land', 1, 0.6);
-        g.banner('Extraction has landed', g.touch ? 'Step up to the pod and tap BOARD.' : 'Step up to the pod and press E to board.', 3);
+        g.banner('Extraction has landed', g.touch ? 'Step up to the pod and tap SIGNAL.' : 'Step up to the pod and press E.', 3);
       }
-    } else if (s === 'landed') this._place(this.land, 0, 0.15);
-    else if (s === 'boarding') {
-      const p = g.player, k = ss(0, 1.2, this.t);
-      const hatch = V(this.land.x, this.land.y - 1.4, this.land.z);
-      p.pos.x = lerp(p.pos.x, hatch.x, k * 0.2); p.pos.y = lerp(p.pos.y, hatch.y, k * 0.2);
-      if (this.t > 1.3) p.hidden = true;
-      if (this.t > 1.6) { this.state = 'lift'; this.t = 0; }
-      g.camrig.cine = { pos: V(this.land.x + 10, this.land.y - 12, this.land.z + 4), look: V(this.land.x, this.land.y, this.land.z + 2), fov: 50, rate: 2.5 };
-    } else if (s === 'lift') {
+    } else if (s === 'landed') this._place(this.land, 0);
+    else if (s === 'cutscene') this._cutscene(dt);
+    else if (s === 'lift') {
       const k = ss(0, 5, this.t), z = lerp(this.land.z, SKY_Z + 6, k * k);
       const pos = V(this.land.x * (1 - k), this.land.y * (1 - k), z);
       this.team.rotation.z += dt * 40 * k * RAD;
-      this._place(pos, 0, 1);
+      this._place(pos, Math.sin(this.t * 9) * 3 * (1 - k));
       g.player.pos.set(pos.x, pos.y, pos.z + 1);
-      g.camrig.cine = { pos: V(16, -22, C.SUMMIT_H + 6 + 22 * k), look: V(pos.x, pos.y, pos.z + 2), fov: lerp(50, 62, k), rate: 2 };
+      g.camrig.cine = { pos: V(10, -16, C.SUMMIT_H + 4 + 24 * k), look: V(pos.x, pos.y, pos.z + 2), fov: lerp(55, 64, k), rate: 2 };
       if (this.t > 4.2 && this.t - dt <= 4.2) { g.atmo.flash(1); g.audio.play('portal', 1, 1.2); }
       if (this.t > 5) { this.team.visible = false; this.state = 'gone'; this.t = 0; g.atmo.flash(1.2); g.win(); }
     } else if (s === 'gone') this.openK = Math.max(0, 1 - this.t / 4);
@@ -500,3 +572,4 @@ export class Extraction {
   }
   active() { return this.state !== 'closed'; }
 }
+const lerpV = (a, b, k) => a.clone().lerp(b, k);

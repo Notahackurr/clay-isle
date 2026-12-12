@@ -12,7 +12,7 @@ export class Input {
 
 const KEYMAP = {
   Space: 'jump', ShiftLeft: 'sprint', ShiftRight: 'sprint', ControlLeft: 'roll', ControlRight: 'roll', KeyC: 'roll',
-  Tab: 'lock', KeyQ: 'lock', KeyE: 'interact', KeyF: 'interact', KeyR: 'shoot', Escape: 'pause', KeyP: 'pause',
+  Tab: 'lock', KeyQ: 'lock', KeyX: 'down', KeyZ: 'down', KeyE: 'interact', KeyF: 'interact', KeyR: 'shoot', Escape: 'pause', KeyP: 'pause',
 };
 
 export class Controls {
@@ -165,7 +165,7 @@ export class Controls {
       if (Math.abs(ax(0)) + Math.abs(ax(1)) > 0) { mx = ax(0); my = -ax(1); }
       I.look_dx += ax(2) * 220 * dt; I.look_dy += ax(3) * 160 * dt;
       if (Math.abs(ax(2)) + Math.abs(ax(3)) > 0) this.lookIdle = 0;
-      const map = { 0: 'jump', 1: 'roll', 2: 'attack', 3: 'shoot', 4: 'lock', 5: 'interact', 6: 'aim', 7: 'attack', 9: 'pause', 10: 'sprint', 11: 'lock' };
+      const map = { 0: 'jump', 1: 'roll', 2: 'attack', 3: 'shoot', 4: 'lock', 5: 'interact', 6: 'aim', 7: 'attack', 9: 'pause', 10: 'sprint', 11: 'lock', 12: 'up', 13: 'down', 14: 'prev', 15: 'next' };
       for (const [i, a] of Object.entries(map)) {
         const v = gp.buttons[i] && (gp.buttons[i].pressed || gp.buttons[i].value > 0.4);
         const key = 'b' + i;
@@ -222,6 +222,24 @@ export class Audio {
     const g = this.ctx.createGain(); g.gain.value = vol * this.vol.sfx;
     s.connect(g); g.connect(this.master); s.start();
   }
+  // the deep: a steady sub rumble (filtered noise + a slow low tone), 0..1
+  setRumble(k) {
+    if (!this.ready) return;
+    if (!this.rum) {
+      const c = this.ctx, n = c.sampleRate * 2, b = c.createBuffer(1, n, c.sampleRate), d = b.getChannelData(0);
+      let last = 0; for (let i = 0; i < n; i++) { last = last * 0.97 + (Math.random() * 2 - 1) * 0.03; d[i] = last * 6; }
+      const src = c.createBufferSource(); src.buffer = b; src.loop = true;
+      const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 70;
+      const o = c.createOscillator(); o.frequency.value = 38; const og = c.createGain(); og.gain.value = 0.35;
+      const lfo = c.createOscillator(); lfo.frequency.value = 0.13; const lg = c.createGain(); lg.gain.value = 4; lfo.connect(lg); lg.connect(o.frequency);
+      const g = c.createGain(); g.gain.value = 0;
+      src.connect(lp); lp.connect(g); o.connect(og); og.connect(g); g.connect(this.master);
+      src.start(); o.start(); lfo.start();
+      this.rum = { g, v: 0 };
+    }
+    this.rum.v += (k - this.rum.v) * 0.05;
+    this.rum.g.gain.value = this.rum.v * 0.9 * this.vol.sfx;
+  }
   setMuted(m) { this.muted = m; if (this.master) this.master.gain.value = m ? 0 : 1; }
   update(dt, music, nightK) {
     if (!this.ready) return;
@@ -274,11 +292,12 @@ export class HUD {
     document.body.classList.toggle('cine', g.mode === 'cine');
     // hearts
     const hp = Math.max(0, p.hp);
-    if (hp !== this.hpShown) {
+    if (hp !== this.hpShown || p.maxHp !== this.maxShown) {
+      this.maxShown = p.maxHp;
       if (this.hpShown != null && hp < this.hpShown) this.pulse = 1;
       this.hpShown = hp;
       let h = '';
-      for (let i = 0; i < C.PLAYER.max_hp / 2; i++) { const v = Math.ceil(clamp(hp - i * 2, 0, 2)); h += `<i class="heart h${v}"></i>`; }
+      for (let i = 0; i < p.maxHp / 2; i++) { const v = Math.ceil(clamp(hp - i * 2, 0, 2)); h += `<i class="heart h${v}"></i>`; }
       this.hearts.innerHTML = h;
     }
     this.pulse = Math.max(0, this.pulse - dt * 3);
@@ -286,6 +305,7 @@ export class HUD {
     this.hearts.classList.toggle('low', hp <= 3);
     // stamina
     const k = p.stamina / C.PLAYER.stamina;
+    document.body.classList.toggle('shop', g.mode === 'shop');
     this.stamK += (k - this.stamK) * Math.min(1, dt * 12);
     this.stamFill.style.width = (this.stamK * 100).toFixed(1) + '%';
     this.stam.classList.toggle('tired', p.staminaLock > 0);
@@ -311,6 +331,10 @@ export class HUD {
     this.prompt.style.display = pr && !g.touch ? 'block' : 'none';
     if (pr) this.prompt.textContent = 'E  –  ' + pr;
     if (this.interactBtn) { this.interactBtn.classList.toggle('show', !!pr); if (pr) this.interactBtn.dataset.label = pr.split(' ')[0].toUpperCase(); }
+    if (g.touch) {
+      const sw = p.state === 'swim' || p.state === 'climb';
+      if (sw !== this._swimBtns) { this._swimBtns = sw; const rb = document.querySelector('[data-btn=roll]'), jb = document.querySelector('[data-btn=jump]'); if (rb) rb.textContent = sw ? 'DOWN' : 'ROLL'; if (jb) jb.textContent = sw ? 'UP' : 'JUMP'; }
+    }
     // crosshair & lock reticle
     this.cross.style.opacity = p.aiming ? 0.3 + 0.7 * p.aimReady : 0;
     const lt = p.lockTarget;
@@ -331,11 +355,15 @@ export class HUD {
     if (this.dbgOn) this.dbg.textContent = g.debugText();
   }
   _minimap() {
-    const g = this.g, c = this.mctx, S = this.map.width, R = 92;
+    const g = this.g, c = this.mctx, S = this.map.width;
+    const p0 = g.player.pos, far = !g.region && Math.hypot(p0.x, p0.y) > 80;
+    if (g.region || far) { this._radar(); return; }
+    const R = 92;
     const xy = (x, y) => [(x / R * 0.5 + 0.5) * S, (0.5 - y / R * 0.5) * S];
     c.clearRect(0, 0, S, S);
     c.save(); c.beginPath(); c.arc(S / 2, S / 2, S / 2 - 2, 0, Math.PI * 2); c.clip();
     c.drawImage(this.mapImg, 0, 0, S, S);
+    for (const cv of g.ocean ? g.ocean.cavesNear(V0, 140) : []) { const [x, y] = xy(cv.x, cv.y); if (x > 0 && x < S && y > 0 && y < S) { c.fillStyle = '#5ff2ff'; c.beginPath(); c.arc(x, y, 3, 0, Math.PI * 2); c.fill(); } }
     const nk = g.nextKey();
     for (const [k, s] of Object.entries(C.SITES)) {
       if (k === 'spawn') continue;
@@ -355,4 +383,35 @@ export class HUD {
     c.beginPath(); c.moveTo(0, -9); c.lineTo(6, 6); c.lineTo(0, 3); c.lineTo(-6, 6); c.closePath(); c.fill(); c.stroke();
     c.restore();
   }
+  // sea / underworld radar centred on the player: island direction, caves, chests, foes, depth
+  _radar() {
+    const g = this.g, c = this.mctx, S = this.map.width, p = g.player.pos, R = g.region ? 40 : 160;
+    const xy = (x, y) => [S / 2 + (x - p.x) / R * S / 2, S / 2 - (y - p.y) / R * S / 2];
+    c.clearRect(0, 0, S, S);
+    c.save(); c.beginPath(); c.arc(S / 2, S / 2, S / 2 - 2, 0, Math.PI * 2); c.clip();
+    const D = g.ocean ? g.ocean.dark : 0;
+    c.fillStyle = g.region ? 'rgba(14,10,24,0.85)' : `rgba(${(20 * (1 - D)) | 0},${(60 * (1 - D)) | 0},${(80 * (1 - D)) | 0},0.85)`; c.fillRect(0, 0, S, S);
+    c.strokeStyle = 'rgba(255,255,255,0.12)'; c.lineWidth = 1;
+    for (const k of [0.33, 0.66]) { c.beginPath(); c.arc(S / 2, S / 2, S / 2 * k, 0, Math.PI * 2); c.stroke(); }
+    const dot = (x, y, col, r = 3) => { const [u, v] = xy(x, y); c.fillStyle = col; c.beginPath(); c.arc(u, v, r, 0, Math.PI * 2); c.fill(); };
+    if (g.region) {
+      for (const ch of g.region.chests) if (!ch.opened) dot(ch.pos.x, ch.pos.y, ch.kind === 'weapon' ? '#ffd35a' : '#8ff', ch.kind === 'weapon' ? 4.5 : 3);
+      if (g.region.exit) dot(g.region.exit.x, g.region.exit.y, '#7cff8a', 4.5);
+      if (g.region.ledge) dot(g.region.ledge.x, g.region.ledge.y, '#7cff8a', 4.5);
+      for (const f of g.region.foes) if (f.alive) dot(f.pos.x, f.pos.y, '#ff5a4a', 2.5);
+    } else {
+      for (const cv of g.ocean.cavesNear(p, R * 1.1)) dot(cv.x, cv.y, '#5ff2ff', 4);
+      for (const f of g.wild || []) if (f.alive) dot(f.pos.x, f.pos.y, '#ff5a4a', 2.5);
+      // arrow back toward the island
+      const a = Math.atan2(-p.y, -p.x), r = S / 2 - 12;
+      c.fillStyle = '#ffe4a8'; c.beginPath(); c.arc(S / 2 + Math.cos(a) * r, S / 2 - Math.sin(a) * r, 5, 0, Math.PI * 2); c.fill();
+    }
+    c.translate(S / 2, S / 2); c.rotate(-g.player.visH * Math.PI / 180);
+    c.fillStyle = '#fff4dc'; c.strokeStyle = '#1a0f1e'; c.lineWidth = 2;
+    c.beginPath(); c.moveTo(0, -9); c.lineTo(6, 6); c.lineTo(0, 3); c.lineTo(-6, 6); c.closePath(); c.fill(); c.stroke();
+    c.restore();
+    c.fillStyle = '#fff4dc'; c.font = 'bold 11px sans-serif'; c.textAlign = 'center';
+    c.fillText(g.depthLabel(), S / 2, S - 8);
+  }
 }
+const V0 = { x: 0, y: 0, z: 0 };

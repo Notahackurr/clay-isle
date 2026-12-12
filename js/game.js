@@ -1,6 +1,10 @@
 // Clay Isle: Relic Run (web) - boot, main loop, modes, relic flow, camera rig and shared queries.
 import * as THREE from 'three';
-import { C, CLOCK, clamp, damp, lerp, wrapDeg, height, setGrid, rand } from './core.js';
+import { C, CLOCK, clamp, damp, lerp, wrapDeg, height, setGrid, rand, mergeGrid, GROUND, groundAt, waterAt, ceilAt, darkness, SEA, hash2, TAU } from './core.js';
+import { Ocean } from './ocean.js';
+import { Items } from './items.js';
+import { Maze, Chasm } from './regions.js';
+import { Foe } from './foes.js';
 import { patchChunks, setWeaveTexture, Post, Atmosphere } from './look.js';
 import { Assets, fetchB64 } from './assets.js';
 import { World } from './world.js';
@@ -36,9 +40,9 @@ class CameraRig {
       this.fov = damp(this.fov, c.fov ?? 55, 3, dt);
       this._apply(dt); return;
     }
-    const aiming = p.aiming, sens = aiming ? 0.55 : 1;
+    const aiming = p.aiming, sens = aiming ? 0.55 : 1, swim = p.state === 'swim' || p.state === 'climb';
     this.yaw -= inp.look_dx * sens;
-    this.pitch = clamp(this.pitch - inp.look_dy * sens, -62, 32);
+    this.pitch = clamp(this.pitch - inp.look_dy * sens, swim ? -75 : -62, swim ? 70 : 38);
     this.aimK = damp(this.aimK, aiming ? 1 : 0, 10, dt);
     const tgt = p.lockTarget;
     this.lockK = damp(this.lockK, tgt ? 1 : 0, 6, dt);
@@ -65,11 +69,19 @@ class CameraRig {
     const pivot = V(p.pos.x, p.pos.y, p.pos.z + lerp(1.62, 1.68, this.aimK)).addScaledVector(this.right(), lerp(0.42, 0.62, this.aimK));
     const pr = this.pitch * RAD, yr = this.yaw * RAD;
     const back = V(Math.sin(yr) * Math.cos(pr), -Math.cos(yr) * Math.cos(pr), -Math.sin(pr));
-    const want = pivot.clone().addScaledVector(back, this.dist);
+    let want = pivot.clone().addScaledVector(back, this.dist);
+    // keep the camera out of the ground, cliffs, trees, rock and cave walls: pull it in along the boom
+    const R = g.region;
     for (const k of [1, 0.75, 0.5]) {
-      const q = pivot.clone().addScaledVector(back, this.dist * k), gh = height(q.x, q.y);
+      const q = pivot.clone().addScaledVector(back, this.dist * k), gh = g.ground(q.x, q.y, pivot.z);
       if (q.z < gh + 0.45) want.z += (gh + 0.45 - q.z) * k;
     }
+    let f = 1;
+    if (R) {
+      for (let s = 0.3; s <= this.dist; s += 0.3) { const q = pivot.clone().addScaledVector(back, s); if (R.solid(q.x, q.y, q.z)) { f = Math.max(0, (s - 0.35) / this.dist); break; } }
+    } else f = g.world.col.segment(pivot.x, pivot.y, pivot.z, want.x, want.y, want.z, 0.3, height);
+    if (f < 1) { const ff = Math.max(0.12, f - 0.04); want = pivot.clone().lerp(want, ff); this.pos.lerp(want, 0.5); }
+    if (R) { const cz = R.ceil(want.x, want.y, pivot.z) - 0.35; if (want.z > cz) want.z = cz; }
     let look = pivot.clone();
     if (tgt && !(this.aimK > 0.5)) look = pivot.clone().add(tgt.lockPoint().sub(pivot).multiplyScalar(0.35 * this.lockK));
     if (aiming) look = pivot.clone().add(V(-Math.sin(yr) * Math.cos(pr), Math.cos(yr) * Math.cos(pr), Math.sin(pr)).multiplyScalar(30));
@@ -124,6 +136,7 @@ export class Game {
       loadImg('data/terrain_col.png'), loadTex('data/weave.png', false), loadTex('data/clay_alb.png', true), loadTex('data/clay_nrm.png', false), loadImg('data/minimap.png'),
     ]);
     setGrid(data.grid, new Float32Array(hbuf));
+    const changed = mergeGrid();
     setWeaveTexture(weave);
     const cv = document.createElement('canvas'); cv.width = tcol.width; cv.height = tcol.height;
     const cx = cv.getContext('2d'); cx.drawImage(tcol, 0, 0);
@@ -131,8 +144,10 @@ export class Game {
     progress(0.12, 'models');
     this.assets = new Assets(r, (k) => progress(0.12 + 0.68 * k, 'models'));
     const models = ['bush', 'cliff', 'crossbow', 'deer', 'deer_hit', 'deer_idle', 'deer_jump', 'deer_roll', 'deer_run', 'deer_shoot', 'deer_slash', 'deer_walk',
-      'golem_rig', 'golem_slam', 'golem_swing', 'golem_walk', 'gust_ring', 'mudling', 'palisade', 'pedestal', 'plate', 'pod', 'reindeer',
+      'golem_rig', 'golem_slam', 'golem_swing', 'golem_walk', 'gust_ring', 'mudling', 'palisade', 'pedestal', 'plate', 'pod',
       'relic_bell', 'relic_crown', 'relic_feather', 'relic_gear', 'relic_heart', 'rocks', 'seal', 'shipwreck', 'sword', 'target', 'totem', 'tree_autumn', 'tree_round',
+      'fish', 'eel', 'crab', 'bat', 'beetle', 'chest', 'shovel', 'm4', 'csword', 'rcrossbow', 'fungus', 'crystal', 'kelp', 'shrine', 'gem', 'stalag', 'vine', 'hat1', 'hat2',
+      'deer_swim', 'deer_swim_idle', 'deer_climb', 'deer_jumpatk',
       ...['bush', 'rocks', 'tree_round', 'tree_autumn', 'cliff'].flatMap((n) => [n + '_mid', n + '_lo'])];
     this.audio = new Audio();
     await Promise.all([this.assets.loadAll(models), this.audio.preload()]);
@@ -147,11 +162,17 @@ export class Game {
     if (this.opts.time != null) this.atmo.time = this.opts.time;
     this.coreLight = new THREE.PointLight(0xff8040, 0, 0, 2); this.W.add(this.coreLight);
     this.vortexLight = new THREE.PointLight(0xb090ff, 0, 0, 2); this.W.add(this.vortexLight);
+    this.lamp = new THREE.PointLight(0xffe2b8, 0, 22, 2); this.W.add(this.lamp);
+    this.wild = []; this._wildT = 2; this.digStack = []; this._caveCd = 0; this._xfer = null; this.camUnder = false;
     this.boulderMat = clayMaterial([0.55, 0.32, 0.2], 0.95);
-    this.world = new World(this, data, { geo }, { terrainCol: tcolPx, clayAlb: alb, clayNrm: nrm });
+    this.world = new World(this, data, { geo }, { terrainCol: tcolPx, clayAlb: alb, clayNrm: nrm }, changed);
+    this.ocean = new Ocean(this, this.world.terrainMat, this.world.pal);
     this.fx = new FX(this);
     this.combat = new Combat(this);
+    this.items = new Items(this);
+    this.items.placeShrine();
     this.player = new Player(this);
+    this.player.applyCosmetics();
     this.camrig = new CameraRig(this);
     this.controls = new Controls(this, canvas);
     this.trials = [new BoltTrial(this), new GustTrial(this), new EchoTrial(this), new MobPit(this)];
@@ -168,6 +189,7 @@ export class Game {
     document.getElementById('screen').addEventListener('touchend', (e) => { e.preventDefault(); this._screenTap(); });
     progress(0.95, 'warming up');
     // compile shaders up front so the first seconds don't hitch
+    this.ocean.update(0);
     this.atmo.update(0); this.camrig.cine = { pos: V(0, 80, 25), look: V(0, 8, 6), fov: 55, rate: 50 }; this.camrig.update(0.016, new Input()); this.camrig.cine = null;
     r.compile(this.scene, this.camera);
     this.post.render(this.scene, this.camera);
@@ -201,8 +223,8 @@ export class Game {
   title() {
     this.mode = 'title';
     const body = this.touch
-      ? 'Recover five relics from the trials, the Mudling Pit and the Kiln Golem, then hold the summit for extraction.\n\nLeft thumb: move (push to the edge to sprint)  ·  Right thumb: drag to look, tap to slash\nSLASH again to combo  ·  JUMP  ·  ROLL  ·  AIM toggles the crossbow, then SLASH fires  ·  SHOT quick-fires  ·  LOCK targets'
-      : 'Recover five relics from the trials, the Mudling Pit and the Kiln Golem, then hold the summit for extraction.\n\nWASD move  ·  Mouse look  ·  Space jump  ·  Shift sprint  ·  Ctrl roll\nLeft click slash (again to combo)  ·  Right click aim, left click fire  ·  R quick shot\nQ / Tab lock on  ·  E interact  ·  Esc pause  ·  Gamepad supported';
+      ? 'Recover five relics from the trials, the Mudling Pit and the Kiln Golem, then hold the summit for extraction. The sea has no edge: dive for cave mazes and their treasure.\n\nLeft thumb: move (push to the edge to sprint)  ·  Right thumb: drag to look, tap to slash\nSLASH x3 combo  ·  JUMP then SLASH: ground slam  ·  AIM then SLASH fires  ·  slots 1-3 pick blade / ranged / shovel\nSwimming: look and push to steer, JUMP rises, DOWN dives'
+      : 'Recover five relics from the trials, the Mudling Pit and the Kiln Golem, then hold the summit for extraction. The sea has no edge: dive for cave mazes and their treasure.\n\nWASD move  ·  Mouse look  ·  Space jump  ·  Shift sprint  ·  Ctrl roll  ·  1/2/3 or wheel: blade / ranged / shovel\nClick slash (x3 combo)  ·  Jump + click: ground slam  ·  Right click aim  ·  R quick shot  ·  Q lock  ·  E interact\nSwimming: mouse + W steer in 3D  ·  Space rise  ·  Ctrl / C / X dive';
     this.hud.showScreen('title', 'Clay Isle', 'RELIC RUN', body, this.touch ? 'Tap to begin' : 'Click or press Enter to begin');
   }
   start() {
@@ -219,7 +241,7 @@ export class Game {
     if (on && this.mode === 'play') {
       this.mode = 'pause'; this.controls.capture(false);
       this.hud.showScreen('pause', 'Paused', `${this.relics.length} / 5 relics  ·  ${this._fmt(this.playTime)}`,
-        this.touch ? 'Left thumb move · right thumb look/slash · buttons on the right' : 'WASD move · mouse look · Space jump · Shift sprint · Ctrl roll\nLeft click slash · Right click aim · R quick shot · Q lock · E interact',
+        this.touch ? 'Left thumb move · right thumb look/slash · buttons on the right · JUMP rises / DOWN dives in water' : 'WASD move · mouse look · Space jump · Shift sprint · Ctrl roll · 1/2/3 slots\nClick slash · Jump + click slam · Right click aim · R quick shot · Q lock · E interact\nSwim: look + W steer · Space rise · Ctrl/C/X dive',
         this.touch ? 'Tap to resume' : 'Click or Esc to resume');
     } else if (!on && this.mode === 'pause') {
       this.mode = 'play'; this.hud.hideScreen();
@@ -247,19 +269,27 @@ export class Game {
     else if (this.mode === 'pause' && inp.pressed.has('start')) this.pause(false);
     let gdt = dt;
     if (this.hitstopT > 0) { this.hitstopT -= dt; gdt = dt * 0.08; }
+    if (this.mode === 'shop') { this.items.shopInput(inp); this.camrig.update(dt, new Input()); }
     if (this.mode === 'play' || this.mode === 'cine') {
       this.clock += gdt; this.playTime += dt;
+      this._caveCd = Math.max(0, this._caveCd - dt);
       if (this.mode === 'play' && inp.pressed.has('interact')) this._interact();
+      if (this.mode === 'play') { if (inp.pressed.has('next')) this.items.step(1); if (inp.pressed.has('prev')) this.items.step(-1); }
       this.player.update(gdt, inp);
       if (this.player.state !== 'aim') this.controls.resetAimIfIdle?.();
-      this.enemies = this.enemies.filter((e) => e.update(gdt));
-      this.boss.update(gdt);
-      for (const t of this.trials) t.update(gdt);
-      this.summit.update(gdt);
-      this.relicItems = this.relicItems.filter((r) => r.update(gdt));
-      this.extraction.update(gdt);
-      if (this._vortexT != null) { this._vortexT -= gdt; if (this._vortexT <= 0) { this._vortexT = null; this.extraction.open(); } }
-      this._bossFlow();
+      if (this.region) this.region.update(gdt);
+      else {
+        this.enemies = this.enemies.filter((e) => e.update(gdt));
+        this.boss.update(gdt);
+        for (const t of this.trials) t.update(gdt);
+        this.summit.update(gdt);
+        this.relicItems = this.relicItems.filter((r) => r.update(gdt));
+        this.extraction.update(gdt);
+        if (this._vortexT != null) { this._vortexT -= gdt; if (this._vortexT <= 0) { this._vortexT = null; this.extraction.open(); } }
+        this._bossFlow();
+        this._wildUpdate(gdt);
+      }
+      this.items.update(gdt);
       this.combat.update(gdt);
       this.camrig.update(dt, inp);
     } else if (this.mode === 'title') {
@@ -268,7 +298,9 @@ export class Game {
       this.extraction.update(dt); this.camrig.update(dt, inp);
     }
     this.world.update(gdt);
+    this.ocean.update(gdt);
     this.fx.update(gdt);
+    this._xferUpdate(dt);
     this.atmo.update(this.mode !== 'pause' ? dt : 0);
     this.audio.update(dt, this._music(), this.atmo.nightK);
     this.hud.update(dt);
@@ -339,7 +371,9 @@ export class Game {
     return null;
   }
   hittables() {
+    if (this.region) return this.region.hittables();
     const out = this.enemies.filter((e) => e.alive);
+    for (const f of this.wild) if (f.alive) out.push(f);
     const bt = this.trialByKey.bolt;
     if (bt.state === 'active') out.push(...bt.hittables());
     if (this.boss.active && this.boss.alive) out.push(this.boss);
@@ -374,13 +408,14 @@ export class Game {
     let s = 1;
     while (s < best) {
       const q = cam.clone().addScaledVector(d, s);
-      if (q.z < height(q.x, q.y)) { best = s; break; }
+      if (q.z < groundAt(q.x, q.y, q.z + 0.3) || (this.region && this.region.solid(q.x, q.y, q.z))) { best = s; break; }
+      if (!this.region) { let hit = false; for (const c of this.world.col.near(q.x, q.y, 0.1)) if (Math.hypot(q.x - c[0], q.y - c[1]) < c[2] && q.z < height(c[0], c[1]) + c[5]) { hit = true; break; } if (hit) { best = s; break; } }
       s += s < 20 ? 0.4 : 0.8;
     }
     return cam.clone().addScaledVector(d, best);
   }
   applyBarriers(x, y, rad) {
-    const r = Math.hypot(x, y), lim = C.ISLAND_R + 6;
+    const r = Math.hypot(x, y), lim = SEA.BOTTOMLESS_R + 1500;   // the sea has no wall; this only keeps floats sane
     if (r > lim) { x = x / r * lim; y = y / r * lim; }
     [x, y] = this.trialByKey.mob.barrier(x, y, rad);
     [x, y] = this.summit.barrier(x, y, rad);
@@ -401,6 +436,150 @@ export class Game {
       if (r < C.SEAL_R + 1.5 && r > 1e-3) { x = x / r * (C.SEAL_R + 1.5); y = y / r * (C.SEAL_R + 1.5); }
     }
     return [x, y];
+  }
+
+
+  // ================================================================ ground / water / regions
+  get region() { return GROUND.region; }
+  ground(x, y, z = 1e9) { return groundAt(x, y, z); }
+  waterZ(x, y) { return waterAt(x, y); }
+  ceil(x, y, z) { return ceilAt(x, y, z); }
+  pushXY(x, y, z, rad) {
+    if (this.region) return this.region.push(x, y, z, rad);
+    [x, y] = this.world.col.push(x, y, rad);
+    return this.applyBarriers(x, y, rad);
+  }
+  depthLabel() {
+    const R = this.region, p = this.player.pos;
+    if (R) return R.kind === 'maze' ? 'Sea cave' : `Chasm layer ${R.layer}  ·  ${Math.round((R.TOP - p.z) + (R.layer - 1) * 50)} m down`;
+    const r = Math.hypot(p.x, p.y), yd = Math.max(0, (r - SEA.DARK_R0) / 0.9144), D = darkness(p.x, p.y);
+    const dep = Math.max(0, this.waterZ(p.x, p.y) - p.z);
+    return `${Math.round(r / 0.9144)} yd out${dep > 0.5 ? `  ·  ${dep.toFixed(0)} m deep` : ''}${yd > 0 ? `  ·  dark ${Math.round(D * 100)}%` : ''}`;
+  }
+  _transition(fn, dur = 0.35) { if (!this._xfer) this._xfer = { t: 0, fn, dur, done: false }; }
+  _xferUpdate(dt) {
+    const x = this._xfer; if (!x) return;
+    x.t += dt;
+    if (!x.done && x.t >= x.dur) { x.done = true; x.fn(); x.t0 = x.t; }
+    const k = x.done ? 1 - clamp((x.t - x.t0) / 0.6, 0, 1) : clamp(x.t / x.dur, 0, 1);
+    this.post.u.fade.value = k;
+    if (x.done && k <= 0) { this._xfer = null; this.post.u.fade.value = 0; }
+  }
+  _setRegion(R) {
+    const old = this.region;
+    if (old) old.dispose();
+    GROUND.region = R;
+    this.items.clearPickups();
+    for (const f of this.wild) f.remove();
+    this.wild = [];
+    for (const b of this.combat.bolts) b.m.removeFromParent();
+    this.combat.bolts = [];
+    const p = this.player;
+    p.lockTarget = null;
+    if (R) { const s = R.spawn(); p.teleport(s.x, s.y, s.h, s.z); }
+  }
+  _snapCam() { const p = this.player; this.camrig.yaw = p.h; this.camrig.pos = p.pos.clone().add(V(0, 0, 2)).addScaledVector(p.forward(), -2); this.camrig.look = p.pos.clone(); }
+  enterMaze(cave) {
+    if (this._xfer || this._caveCd > 0 || this.region) return;
+    this.audio.play('portal', 0.7, 1.4);
+    this._transition(() => {
+      this.caveFrom = cave;
+      this._setRegion(new Maze(this, cave));
+      this.player._startSwim();
+      this._snapCam();
+      this.banner('Sea Cave', this.items.s.prizes < 4 ? 'A treasure chest waits at the heart of the maze. The green ring leads back out.' : 'Crystal waits in the dead ends. The green ring leads back out.', 3.4);
+    });
+  }
+  leaveRegion() {
+    const R = this.region;
+    if (!R || this._xfer) return;
+    this.audio.play('portal', 0.6, 1.1);
+    this._transition(() => {
+      const p = this.player;
+      if (R.kind === 'maze') {
+        const c = this.caveFrom || { x: 140, y: 140, z: -10 };
+        this._setRegion(null);
+        const a = Math.atan2(-c.y, -c.x);
+        p.teleport(c.x + Math.cos(a) * 6, c.y + Math.sin(a) * 6, null, c.z + 3);
+        if (p.state !== 'swim') p._startSwim();
+        this._caveCd = 4;
+        this.banner('', 'Back in the open sea.', 1.6, true);
+        this._snapCam();
+        return;
+      } else {
+        const top = this.digStack.pop() || { kind: 'island', x: C.SITES.spawn.x, y: C.SITES.spawn.y };
+        if (top.kind === 'island') {
+          this._setRegion(null);
+          p.teleport(top.x, top.y + 1.2, null);
+          this.banner('', 'Back on the island.', 1.6, true);
+        } else {
+          const C2 = new Chasm(this, top.layer, top.seed);
+          this._setRegion(C2);
+          p.teleport(top.x, top.y, null, C2.ground(top.x, top.y, 1e9) + 0.05);
+          this.banner(`Chasm layer ${top.layer}`, 'Climb the vines to the ledge to keep going up.', 2.2, true);
+        }
+      }
+      p._toMove?.();
+      this._snapCam();
+    });
+  }
+  canDig(pt) {
+    const R = this.region;
+    if (R) {
+      if (R.kind !== 'chasm') return 'Nothing to dig here.';
+      return R.onFloor() ? true : 'Dig at the floor of the chasm to go deeper.';
+    }
+    if (this.player.state !== 'move' || !this.player.onGround) return 'Stand on solid ground to dig.';
+    if (this.waterZ(pt.x, pt.y) - height(pt.x, pt.y) > -0.05) return 'Too wet to dig. Find dry ground.';
+    if (Math.hypot(pt.x, pt.y) < C.SEAL_R + 3) return 'The summit rock is too hard to dig.';
+    const pit = this.trialByKey.mob;
+    if (Math.hypot(pt.x - pit.x, pt.y - pit.y) < pit.R + 2) return 'The pit floor is packed too hard.';
+    if (this.trials.some((t) => t.state === 'active') || this.bossState === 'fight') return 'Not now!';
+    if (this.extraction.active()) return 'Extraction is coming. No time to dig!';
+    return true;
+  }
+  digDown(pt) {
+    const R = this.region;
+    this.audio.play('crumble', 1, 0.7); this.camrig.shake(0.4);
+    this._transition(() => {
+      let layer;
+      if (!R) {
+        this.digStack = [{ kind: 'island', x: pt.x, y: pt.y }];
+        this.digSeed = (Math.floor(hash2(Math.round(pt.x), Math.round(pt.y), 5) * 1e6) + 1) >>> 0;
+        layer = 1;
+      } else {
+        this.digStack.push({ kind: 'chasm', layer: R.layer, seed: R.seed, x: pt.x, y: pt.y });
+        layer = R.layer + 1;
+      }
+      this._setRegion(new Chasm(this, layer, R ? R.seed : this.digSeed));
+      this.player._toMove();
+      this._snapCam();
+      this.banner(`Chasm layer ${layer}`, layer === 1 ? 'Glowing caps break a fall, long drops hurt. Vines climb back up; the ledge leads home.' : 'Deeper and darker. Reach the floor to dig again.', 3.4);
+    }, 0.45);
+  }
+  // ---------------- wildlife: crabs on the beaches, beetles in the woods, bats by night, eels in the deep
+  _wildUpdate(dt) {
+    const p = this.player.pos;
+    this.wild = this.wild.filter((f) => {
+      if (f.alive && Math.hypot(f.pos.x - p.x, f.pos.y - p.y) > 120) { f.remove(); return false; }
+      return f.update(dt);
+    });
+    if ((this._wildT -= dt) > 0) return;
+    this._wildT = 1.2;
+    const n = {}; for (const f of this.wild) if (f.alive) n[f.kind] = (n[f.kind] || 0) + 1;
+    if (this.wild.length >= 10) return;
+    const a = rand(0, TAU), d = rand(26, 48), x = p.x + Math.cos(a) * d, y = p.y + Math.sin(a) * d;
+    if (Math.hypot(x, y) < C.SEAL_R + 8 || this.calmZone(x, y, 6)) return;
+    const pit = this.trialByKey.mob;
+    if (Math.hypot(x - pit.x, y - pit.y) < pit.R + 5) return;
+    const gz = height(x, y), wz = C.WATER_Z, D = darkness(x, y), swim = this.player.state === 'swim';
+    let kind = null, z = gz;
+    if (wz - gz > 5 && swim && (n.eel || 0) < 2 + Math.round(4 * D)) { kind = 'eel'; z = gz + rand(1.2, Math.min(6, wz - gz - 1.5)); }
+    else if (gz > wz + 0.1 && gz < wz + 1.8 && (n.crab || 0) < 4) kind = 'crab';
+    else if (gz > wz + 2 && (this.world._isNewLand?.(x, y) || Math.random() < 0.3) && (n.beetle || 0) < 3) kind = 'beetle';
+    else if (gz > wz + 0.5 && this.atmo.isNight && (n.bat || 0) < 3) { kind = 'bat'; z = gz + 3.2; }
+    if (!kind) return;
+    this.wild.push(new Foe(this, kind, x, y, z, 'world'));
   }
 
   // ================================================================ events
@@ -463,10 +642,15 @@ export class Game {
     }
   }
   _interact() {
+    if (this.region) { this.region.interact(); return; }
+    if (this.items.interact()) return;
     for (const t of this.trials) if (t.interact()) return;
     this.extraction.interact();
   }
   currentPrompt() {
+    if (this._xfer) return null;
+    if (this.region) return this.region.prompt();
+    const s0 = this.items.prompt(); if (s0) return s0;
     for (const t of this.trials) { const s = t.prompt(); if (s) return s; }
     return this.extraction.prompt();
   }
@@ -484,6 +668,9 @@ export class Game {
     return `Next: ${s.name}, to the ${names[Math.floor((a + 22.5) / 45) % 8]}.`;
   }
   objective() {
+    if (this.region) return this.region.objective();
+    const pp = this.player.pos, rr = Math.hypot(pp.x, pp.y);
+    if (rr > 150) return `Open sea  ·  ${this.depthLabel()}  ·  glowing rings on the sea floor lead into cave mazes`;
     const n = this.relics.length, ex = this.extraction.state;
     if (ex === 'opening' || ex === 'descending') return 'Hold the summit: extraction inbound';
     if (ex === 'landed') return 'Board the extraction pod';
@@ -500,7 +687,7 @@ export class Game {
   // ================================================================ debug (F1)
   debugText() {
     const p = this.player;
-    return `F1 DEBUG  fps ${Math.round(this.fps || 0)}  res ${this.pr.toFixed(2)}\n1-4 grant relic  5 all relics  6-9 warp trial\nG god ${p.god ? 'ON' : 'off'}  T time +2h (${this.atmo.clockStr()})  M stop-motion ${CLOCK.enabled ? 'ON' : 'off'}\nB boss to 5%  O open portal  K kill nearby  H heal\npos ${p.pos.x.toFixed(1)} ${p.pos.y.toFixed(1)} ${p.pos.z.toFixed(1)}  mode ${this.mode}  boss ${this.bossState}`;
+    return `F1 DEBUG  fps ${Math.round(this.fps || 0)}  res ${this.pr.toFixed(2)}\n1-4 grant relic  5 all relics  6-9 warp trial\nG god ${p.god ? 'ON' : 'off'}  T time +2h (${this.atmo.clockStr()})  M stop-motion ${CLOCK.enabled ? 'ON' : 'off'}\nB boss to 5%  O open portal  K kill nearby  H heal\nU warp to sea cave  J shovel  L +50 gems  N dig/leave  Y warp far sea\npos ${p.pos.x.toFixed(1)} ${p.pos.y.toFixed(1)} ${p.pos.z.toFixed(1)}  mode ${this.mode}  boss ${this.bossState}`;
   }
   debugKey(k) {
     if (this.mode !== 'play') return;
@@ -519,5 +706,10 @@ export class Game {
     else if (k === 'o') this.extraction.open();
     else if (k === 'k') { for (const e of this.enemies) if (e.alive && e.pos.distanceTo(p.pos) < 20) e.die(); }
     else if (k === 'h') p.heal(99);
+    else if (k === 'u' && !this.region) { this.ocean.stream(this.camPanda(), 200, 260); let best = null; for (const c of this.ocean.cavesNear(p.pos, 900)) if (!best || Math.hypot(c.x - p.pos.x, c.y - p.pos.y) < Math.hypot(best.x - p.pos.x, best.y - p.pos.y)) best = c; if (best) { p.teleport(best.x + 5, best.y, 90, best.z + 2); this._caveCd = 1; } }
+    else if (k === 'j') this.items.grant('shovel');
+    else if (k === 'l') this.items.addGems(50);
+    else if (k === 'n') { if (this.region) this.leaveRegion(); else this.digDown(p.pos.clone()); }
+    else if (k === 'y' && !this.region) p.teleport(0, 520, 180, C.WATER_Z - 3);
   }
 }

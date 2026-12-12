@@ -670,7 +670,7 @@ export class Player {
       const n = 1 + (fall - safe) * 0.6;
       this.inv = 0;
       this.takeDamage(n, null, 0, true);
-      this.g.banner('', fall > 14 ? 'A brutal fall!' : 'Ouch, a long drop.', 1.1, true);
+      this.g.banner('', 'Fall damage', 1, true);
     }
     this.fallTop = this.pos.z;
   }
@@ -938,8 +938,8 @@ export class Golem {
     else g.audio.play('hit', 0.8, 0.7);
     g.fx.burst(c, [0.75, 0.45, 0.28], { n: mult > 1 ? 8 : 4, speed: 5, size: 0.2 });
     const np = this.hp > this.maxHp * 0.66 ? 1 : this.hp > this.maxHp * 0.33 ? 2 : 3;
-    if (np !== this.phase && this.hp > 0) { this.phase = np; g.banner('Grumbleback is enraged!', `Phase ${np}`, 1.6); this._start('summon'); }
-    if (this.hp <= 0) { this.hp = 0; this.alive = false; this._start('die'); g.banner('Grumbleback crumbles!', '', 2.4); }
+    if (np !== this.phase && this.hp > 0) { this.phase = np; g.banner('Grumbleback', `Phase ${np}`, 1.6); this._start('summon'); }
+    if (this.hp <= 0) { this.hp = 0; this.alive = false; this._start('die'); g.banner('Grumbleback falls', '', 2.4); }
   }
   _start(s) {
     this.state = s; this.stT = 0; this.did = false;
@@ -991,7 +991,7 @@ export class Golem {
           g.fx.burst(c, [0.75, 0.55, 0.38], { n: 26, speed: 9, size: 0.25, up: 8 });
           g.audio.play('boom', 1); g.camrig.shake(0.7); g.hitstop(0.06);
           this.coreT = G.core_time;
-          g.banner('', 'The core is exposed — strike now!', 1.4, true);
+          g.banner('', 'Core exposed', 1.2, true);
         }
       } else if (s === 'swing') {
         if (fr < GSWING.strike[0] - 6) this.h = approachAngle(this.h, headingOf(to.x, to.y), 2.5, dt);

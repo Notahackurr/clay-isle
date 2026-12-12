@@ -5,8 +5,9 @@ import * as THREE from 'three';
 import { clamp, lerp, ss, rng, vnoise, fbm, hash2, rand } from './core.js';
 import { clayMaterial, fxMesh, ringGeo, tubeGeo } from './fx.js';
 import { ownMaterials } from './assets.js';
-import { spriteGeometry, glowMaterial } from './look.js';
+import { spriteGeometry, glowMaterial, toonify } from './look.js';
 import { Foe } from './foes.js';
+import { bakedParts } from './rig.js';
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const RAD = Math.PI / 180, TAU = Math.PI * 2;
@@ -82,10 +83,11 @@ class Region {
 // ---------------------------------------------------------------- shared helpers
 // a coloured terrain grid: positions from a height array, triangles kept where keep(i) for any corner
 function gridMesh(nx, ny, x0, y0, G, H, col, keep, flip, mat) {
-  const pos = new Float32Array(nx * ny * 3), cc = new Float32Array(nx * ny * 3), idx = [];
+  const pos = new Float32Array(nx * ny * 3), cc = new Float32Array(nx * ny * 3), uv = new Float32Array(nx * ny * 2), idx = [];
   for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
     const k = j * nx + i; pos[k * 3] = x0 + i * G; pos[k * 3 + 1] = y0 + j * G; pos[k * 3 + 2] = H[k];
     cc[k * 3] = col[k * 3]; cc[k * 3 + 1] = col[k * 3 + 1]; cc[k * 3 + 2] = col[k * 3 + 2];
+    uv[k * 2] = (x0 + i * G) / 5; uv[k * 2 + 1] = (y0 + j * G) / 5 + H[k] * 0.12;
   }
   for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) {
     const a = j * nx + i, b = a + 1, c = a + nx, d = c + 1;
@@ -93,12 +95,18 @@ function gridMesh(nx, ny, x0, y0, G, H, col, keep, flip, mat) {
     if (flip) idx.push(a, c, b, b, c, d); else idx.push(a, b, c, b, d, c);
   }
   const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.BufferAttribute(cc, 3));
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.BufferAttribute(cc, 3)); g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   g.setIndex(idx); g.computeVertexNormals();
   const m = own(new THREE.Mesh(g, mat)); m.receiveShadow = true; m.castShadow = false; m.frustumCulled = false;
   return m;
 }
-function vcMat(rough = 0.95) { const m = clayMaterial([1, 1, 1], rough); m.vertexColors = true; return m; }
+// terrain: vertex colours over the island's clay albedo and thumbprint normal map, no cloth weave
+function vcMat(g, ns = 0.9) {
+  const t = g.world.terrainMat;
+  const m = new THREE.MeshStandardMaterial({ vertexColors: true, map: t.map, normalMap: t.normalMap, roughness: 0.92, metalness: 0 });
+  m.normalScale.set(ns, ns);
+  return toonify(m, { weave: 0 });
+}
 // soft additive glow sprites, one mesh per hue
 function glowCloud(root, pts, sizes, tint, wander = 0) {
   if (!pts.length) return null;
@@ -120,6 +128,40 @@ function shelfGeo(r, thick, lump, seed, dome = 0) {
   return g;
 }
 
+// rock palettes: each chasm layer and sea cave draws one, so no two descents look alike
+const STYLES = [
+  { rock: [0.19, 0.16, 0.24], alt: [0.36, 0.31, 0.43], moss: [0.1, 0.36, 0.32], columns: 1, strata: 0.6, terrace: 0.8 },   // violet basalt, columnar
+  { rock: [0.34, 0.22, 0.15], alt: [0.56, 0.4, 0.25], moss: [0.32, 0.34, 0.12], columns: 0, strata: 1.7, terrace: 0.45 },  // ochre sandstone, layered
+  { rock: [0.15, 0.19, 0.26], alt: [0.3, 0.38, 0.47], moss: [0.12, 0.32, 0.42], columns: 0.3, strata: 1, terrace: 0.2 },   // blue slate
+  { rock: [0.13, 0.21, 0.17], alt: [0.28, 0.41, 0.31], moss: [0.36, 0.18, 0.46], columns: 0.5, strata: 0.8, terrace: 0 },  // serpentine
+  { rock: [0.29, 0.13, 0.12], alt: [0.5, 0.27, 0.2], moss: [0.18, 0.36, 0.36], columns: 0, strata: 1.2, terrace: 0.65 },   // rust iron
+];
+const mix3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+
+// the Meshy fungus with its own stem stretched down to the ground, however high the cap stands:
+// the base flare is kept, the shaft is drawn out, thickened toward the root and given a slight lean
+let FUNGUS = null;
+const STEM_TOP = 0.46, STEM_BASE = 0.1;   // the model's stem spans z 0..0.46 of its unit height
+function tallFungus(A, parent, x, y, zTop, s, zFloor, rot, lean, leanDir) {
+  if (!FUNGUS || FUNGUS.A !== A) FUNGUS = { A, parts: bakedParts(A.raw('fungus')) };
+  const g = new THREE.Group(); g.position.set(x, y, zTop - s); g.rotation.z = rot; g.scale.setScalar(s); parent.add(g);
+  const zb = Math.min(0, (zFloor - (zTop - s)) / s), len = STEM_TOP - zb, fl = 0.75 * ss(0.6, 4, len);
+  const lx = Math.cos(leanDir - rot) * lean * len, ly = Math.sin(leanDir - rot) * lean * len;
+  for (const p of FUNGUS.parts) {
+    const geo = p.geo.clone(), pos = geo.attributes.position;
+    if (zb < -0.01) for (let i = 0; i < pos.count; i++) {
+      const z = pos.getZ(i); if (z >= STEM_TOP) continue;
+      const t = z < STEM_BASE ? 0 : (z - STEM_BASE) / (STEM_TOP - STEM_BASE);
+      const nz = z < STEM_BASE ? zb + z : lerp(zb + STEM_BASE, STEM_TOP, t), u = (nz - zb) / len;
+      const f = 1 + fl * (1 - t) * (1 - t), sw = Math.sin(u * Math.PI) * (1 - u * 0.3);
+      pos.setXYZ(i, pos.getX(i) * f + lx * sw, pos.getY(i) * f + ly * sw, nz);
+    }
+    geo.computeBoundingSphere();
+    const m = own(new THREE.Mesh(geo, p.mat)); m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false; g.add(m);
+  }
+  return g;
+}
+
 // ======================================================================= sea cave (water filled)
 // A maze graph carved as winding, rising and falling rock tunnels: a floor and a ceiling heightfield
 // that pinch together into walls, so every passage is shaped by the terrain, not by boxes.
@@ -128,6 +170,7 @@ export class Maze extends Region {
     super(g, 'maze', 30000, 0);
     const R = rng(cave.seed || 7);
     this.cave = cave; this.water = true; this.lampPower = 95;
+    this.style = STYLES[Math.floor(hash2(cave.seed || 7, 3, 77) * STYLES.length)];
     const N = this.N = 6 + Math.floor(R() * 3), CELL = this.CELL = 15;
     const open = new Uint8Array(N * N), seen = new Uint8Array(N * N);
     const DIRS = [[1, 0, 1, 4], [0, 1, 2, 8], [-1, 0, 4, 1], [0, -1, 8, 2]];
@@ -210,7 +253,7 @@ export class Maze extends Region {
         const d = Math.hypot(x - a.x - dx * t, y - a.y - dy * t), r = (a.r + (b.r - a.r) * t) * wob, zc = a.z + (b.z - a.z) * t;
         const qq = d / r;
         if (qq < bestQ) { bestQ = qq; bz = zc; bs = r - d; }
-        if (d < r) { const h = Math.sqrt(r * r - d * d), e = ss(0, 1.4, r - d); fl = Math.min(fl, zc - h * 0.68 + (0.9 * (vnoise(x * 0.3, y * 0.3, ns + 2) - 0.5) + 0.7 * Math.pow(vnoise(x * 0.9, y * 0.9, ns + 6), 4)) * e); cl = Math.max(cl, zc + h * 0.95 + (0.8 * (vnoise(x * 0.4, y * 0.4, ns + 7) - 0.5) - 1.6 * Math.pow(vnoise(x * 0.85, y * 0.85, ns + 3), 3)) * e); }
+        if (d < r) { const h = Math.sqrt(r * r - d * d), e = ss(0, 1.4, r - d); fl = Math.min(fl, zc - h * 0.68 + (0.9 * (vnoise(x * 0.3, y * 0.3, ns + 2) - 0.5) + 0.7 * Math.pow(vnoise(x * 0.9, y * 0.9, ns + 6), 4)) * e + 0.2 * Math.sin(x * 0.85 + y * 0.4 + 4 * vnoise(x * 0.08, y * 0.08, ns + 8)) * ss(1.6, 3.2, r - d)); cl = Math.max(cl, zc + h * 0.95 + (0.8 * (vnoise(x * 0.4, y * 0.4, ns + 7) - 0.5) - 1.6 * Math.pow(vnoise(x * 0.85, y * 0.85, ns + 3), 3)) * e); }
       }
       S[k] = bs;
       if (fl < cl) { F[k] = fl; Cc[k] = cl; } else { F[k] = Cc[k] = NaN; if (bs > 0) S[k] = -0.01; }
@@ -237,14 +280,21 @@ export class Maze extends Region {
     for (let k = 0; k < n; k++) {
       const x = this.x0 + (k % nx) * G, y = this.y0 + Math.floor(k / nx) * G, s = S[k];
       const v = vnoise(x * 0.25, y * 0.25, ns + 4), wall = 1 - ss(0.2, 2.2, s), strata = 0.5 + 0.5 * Math.sin(F[k] * 2.1 + v * 3);
-      // silty floor fading into wet black rock at the walls
-      cf[k * 3] = lerp(0.2 + 0.05 * v, 0.07 + 0.03 * strata, wall); cf[k * 3 + 1] = lerp(0.21 + 0.05 * v, 0.085 + 0.03 * strata, wall); cf[k * 3 + 2] = lerp(0.2 + 0.04 * v, 0.11 + 0.035 * strata, wall);
-      const cv = vnoise(x * 0.4, y * 0.4, ns + 5);
-      ccol[k * 3] = 0.06 + 0.04 * cv; ccol[k * 3 + 1] = 0.075 + 0.04 * cv; ccol[k * 3 + 2] = 0.1 + 0.05 * cv;
+      const st = this.style, sand = ss(0.35, 0.6, vnoise(x * 0.07, y * 0.07, ns + 9)), grain = hash2(k, 5, ns) * 0.06;
+      const rockC = mix3(st.rock, st.alt, strata * 0.6 + v * 0.4).map((c) => c * 0.55);
+      const sandC = [0.27 + 0.06 * v + grain, 0.25 + 0.05 * v + grain, 0.21 + 0.04 * v + grain];
+      let c = mix3(mix3(rockC, sandC, sand * (1 - wall)), rockC.map((q) => q * 0.7), wall);
+      // encrusting sponge and coral in patches on the walls
+      const crust = ss(0.66, 0.74, vnoise(x * 0.21 + 3, y * 0.21, ns + 10)) * ss(0.1, 0.9, wall), hue = vnoise(x * 0.05, y * 0.05, ns + 11);
+      c = mix3(c, hue < 0.4 ? [0.55, 0.2, 0.12] : hue < 0.7 ? [0.42, 0.16, 0.4] : [0.6, 0.42, 0.14], crust * 0.75);
+      cf[k * 3] = c[0]; cf[k * 3 + 1] = c[1]; cf[k * 3 + 2] = c[2];
+      const cv = vnoise(x * 0.4, y * 0.4, ns + 5), streak = ss(0.78, 0.84, vnoise(x * 0.6, y * 0.12, ns + 12));
+      const cc = mix3(st.rock.map((q) => q * 0.42), [0.42, 0.44, 0.46], streak * 0.6);
+      ccol[k * 3] = cc[0] + 0.03 * cv; ccol[k * 3 + 1] = cc[1] + 0.03 * cv; ccol[k * 3 + 2] = cc[2] + 0.04 * cv;
     }
     const keep = (k) => S[k] > -1.4;
-    root.add(gridMesh(nx, ny, this.x0, this.y0, G, F, cf, keep, false, vcMat()));
-    root.add(gridMesh(nx, ny, this.x0, this.y0, G, Cc, ccol, keep, true, vcMat()));
+    root.add(gridMesh(nx, ny, this.x0, this.y0, G, F, cf, keep, false, vcMat(g)));
+    root.add(gridMesh(nx, ny, this.x0, this.y0, G, Cc, ccol, keep, true, vcMat(g, 0.45)));
     // pick random open points of a given clearance band
     const pick = (smin, smax, tries = 40) => { for (let t = 0; t < tries; t++) { const k = Math.floor(R() * n); if (S[k] > smin && S[k] < smax) return { x: this.x0 + (k % nx) * G, y: this.y0 + Math.floor(k / nx) * G, k }; } return null; };
     // kelp, rock teeth and hanging spires
@@ -253,7 +303,8 @@ export class Maze extends Region {
       const roll = R();
       if (roll < 0.4) A.make('kelp', root, [p.x, p.y, F[p.k] - 0.1], rand(0, 360), 1.4 + R() * 1.8);
       else if (roll < 0.7) { const s = A.make('stalag', root, [p.x, p.y, Cc[p.k] + 0.3], rand(0, 360), 0.8 + R() * 1.6); s.rotation.x = Math.PI; }
-      else { const q = pick(0.3, 1.4); if (q) A.make('stalag', root, [q.x, q.y, F[q.k] - 0.3], rand(0, 360), 0.9 + R() * 1.8); }
+      else if (roll < 0.85) { const q = pick(0.3, 1.4); if (q) A.make('stalag', root, [q.x, q.y, F[q.k] - 0.3], rand(0, 360), 0.9 + R() * 1.8); }
+      else { const q = pick(0.6, 2.2); if (q) A.make('rocks', root, [q.x, q.y, F[q.k] - 0.35], rand(0, 360), 0.5 + R() * 0.9); }
     }
     // bioluminescent lichen on the walls and ceiling: the only light besides the lamp and a few crystals
     const glow = [[], [], []], gs = [[], [], []];
@@ -342,6 +393,7 @@ export class Chasm extends Region {
     this.TOP = 120; this.CEIL = 128; this.lampPower = 90;
     this.rTop = 44 + R() * 10; this.rBot = this.rTop * (1.35 + R() * 0.2);
     this.ns = (seed + layer * 13) % 997;
+    this.style = STYLES[Math.floor(hash2(seed % 100003, layer, 41) * STYLES.length)];
     this.plats = []; this.stems = [];
     this._layout(R); this._build(R);
     // a soft violet glow from the chasm's heart, so the walls' buttresses and banding read in the dark
@@ -352,14 +404,23 @@ export class Chasm extends Region {
     const k = ss(-10, this.TOP, z), base = lerp(this.rBot, this.rTop, Math.pow(k, 0.7));
     const c = Math.cos(a), s = Math.sin(a), n = this.ns;
     return base + 13 * (vnoise(c * 1.3 + 5, s * 1.3 + 5 + z * 0.012, n) - 0.5) + 7 * (vnoise(c * 4 + 9 + z * 0.018, s * 4 + 9, n + 1) - 0.5)
-      + 2.4 * (vnoise(c * 13 + z * 0.07, s * 13, n + 2) - 0.5) + 1.3 * Math.sin(z * 0.42 + 5 * vnoise(c * 2, s * 2, n + 3));
+      + 2.4 * (vnoise(c * 13 + z * 0.07, s * 13, n + 2) - 0.5) + 1.3 * this.style.strata * Math.sin(z * 0.42 + 5 * vnoise(c * 2, s * 2, n + 3))
+      + this.style.columns * 1.1 * Math.abs(Math.sin(a * 18 + 1.2 * vnoise(c * 3, s * 3 + z * 0.03, n + 7)))
+      - 2.2 * this.style.strata * ss(0.55, 0.7, (z / 11 + vnoise(c * 1.7, s * 1.7, n + 8) * 2) % 1);
   }
   Rw(x, y, z = 60) { return this.RwA(Math.atan2(y - this.O.y, x - this.O.x), z); }
   floorZ(x, y) {
     const dx = x - this.O.x, dy = y - this.O.y, n = this.ns, t = Math.hypot(dx, dy) / this.RwA(Math.atan2(dy, dx), 0);
     const ridge = Math.pow(1 - Math.abs(2 * vnoise(dx * 0.035, dy * 0.035, n + 4) - 1), 3);
-    const mounds = 14 * fbm(dx * 0.016, dy * 0.016, 4, n) - 7, bumps = 2.2 * (vnoise(dx * 0.11, dy * 0.11, n + 5) - 0.5);
-    return mounds + 8 * ridge + bumps + 22 * Math.pow(ss(0.6, 1.02, t), 1.7);
+    const mounds = 14 * fbm(dx * 0.016, dy * 0.016, 4, n) - 7, bumps = 2.6 * Math.pow(vnoise(dx * 0.11, dy * 0.11, n + 5), 2) - 0.8;
+    const zone = vnoise(dx * 0.011 + 7, dy * 0.011, n + 6);
+    let h = mounds + 8 * ridge + bumps;
+    // stepped terraces in one zone, sinkholes in another, spiky boulder ground in between
+    const tw = this.style.terrace * ss(0.5, 0.66, zone);
+    if (tw > 0) { const q = h / 2.6, f = q - Math.floor(q); h = lerp(h, (Math.floor(q) + ss(0.7, 0.95, f)) * 2.6, tw); }
+    h -= 8 * Math.pow(ss(0.6, 0.82, vnoise(dx * 0.05, dy * 0.05, n + 9)), 1.5) * (1 - ss(0.32, 0.46, zone));
+    h += 3 * Math.pow(ss(0.7, 0.95, vnoise(dx * 0.22, dy * 0.22, n + 10)), 2) * ss(0.38, 0.5, zone) * (1 - ss(0.55, 0.66, zone));
+    return h + 22 * Math.pow(ss(0.6, 1.02, t), 1.7);
   }
   _clash(p, skip) {
     for (const q of this.plats) {
@@ -430,7 +491,6 @@ export class Chasm extends Region {
       if (this.plats.some((q) => Math.hypot(q.x - p.x, q.y - p.y) < q.r + p.r + 2 && Math.abs(q.z - p.z) < 9)) continue;
       this.plats.push(p);
     }
-    for (const p of this.plats) if (p.kind === 'fungus') this.stems.push({ x: p.x, y: p.y, r: p.r * 0.22, top: p.z - 1.6 });
   }
   _vine(up, low) {
     const a = Math.atan2(low.y - up.y, low.x - up.x), x = up.x + Math.cos(a) * (up.r - 0.3), y = up.y + Math.sin(a) * (up.r - 0.3);
@@ -439,39 +499,52 @@ export class Chasm extends Region {
   _build(R) {
     const g = this.g, A = g.assets, O = this.O, root = this.root, TOP = this.TOP, ns = this.ns;
     // walls: banded basalt with buttresses
-    const SEG = 168, ROWS = 70, z0 = -8, z1 = this.CEIL + 2, pos = [], col = [], idx = [];
+    const SEG = 168, ROWS = 80, z0 = -8, z1 = this.CEIL + 2, pos = [], col = [], idx = [], uvs = [];
     for (let r = 0; r <= ROWS; r++) for (let s = 0; s <= SEG; s++) {
       const a = s / SEG * TAU, z = z0 + (z1 - z0) * r / ROWS, rad = this.RwA(a, z) + 0.4;
-      pos.push(O.x + Math.cos(a) * rad, O.y + Math.sin(a) * rad, z);
+      pos.push(O.x + Math.cos(a) * rad, O.y + Math.sin(a) * rad, z); uvs.push(s / SEG * TAU * 62 / 5, z / 5);
       const v = vnoise(Math.cos(a) * 6 + 3, Math.sin(a) * 6 + z * 0.05, ns + 5), band = 0.5 + 0.5 * Math.sin(z * 0.55 + v * 4);
       const vein = ss(0.8, 0.86, vnoise(Math.cos(a) * 20 + z * 0.1, Math.sin(a) * 20, ns + 6)), h = HUES[(s * 7 + r * 3) % HUES.length];
-      col.push(0.2 + 0.13 * band + 0.08 * v + vein * h[0] * 0.5, 0.17 + 0.1 * band + 0.06 * v + vein * h[1] * 0.5, 0.22 + 0.12 * band + 0.08 * v + vein * h[2] * 0.5);
+      const st = this.style, wet = ss(0.6, 0.8, vnoise(Math.cos(a) * 9, Math.sin(a) * 9 + z * 0.02, ns + 13)), moss = ss(0.7, 0.8, vnoise(Math.cos(a) * 4 + z * 0.04, Math.sin(a) * 4, ns + 14)) * (1 - ss(20, 60, z));
+      let c = mix3(st.rock, st.alt, band * 0.7 + v * 0.3);
+      c = mix3(c, c.map((q) => q * 0.55), wet * 0.7);                         // dark seeps running down
+      c = mix3(c, st.moss, moss * 0.6);                                       // lichen near the floor
+      col.push(c[0] + vein * h[0] * 0.5, c[1] + vein * h[1] * 0.5, c[2] + vein * h[2] * 0.5);
       if (r < ROWS && s < SEG) { const k = r * (SEG + 1) + s; idx.push(k, k + SEG + 1, k + 1, k + 1, k + SEG + 1, k + SEG + 2); }
     }
     const wg = new THREE.BufferGeometry();
-    wg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); wg.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    wg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); wg.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); wg.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
     wg.setIndex(idx); wg.computeVertexNormals();
-    const walls = own(new THREE.Mesh(wg, vcMat())); walls.receiveShadow = true; walls.frustumCulled = false; root.add(walls);
+    const walls = own(new THREE.Mesh(wg, vcMat(g, 1.2))); walls.receiveShadow = true; walls.frustumCulled = false; root.add(walls);
     // floor: broken ground, scree banks rising into the walls
-    const ext = this.rBot + 24, FG = 1.5, nf = Math.ceil(ext * 2 / FG) + 1, H = new Float32Array(nf * nf), fc = new Float32Array(nf * nf * 3);
+    const ext = this.rBot + 24, FG = 1.2, nf = Math.ceil(ext * 2 / FG) + 1, H = new Float32Array(nf * nf), fc = new Float32Array(nf * nf * 3);
     for (let j = 0; j < nf; j++) for (let i = 0; i < nf; i++) {
       const x = O.x - ext + i * FG, y = O.y - ext + j * FG, k = j * nf + i, h = H[k] = this.floorZ(x, y);
-      const v = vnoise(x * 0.12, y * 0.12, ns + 7) * 0.6 + vnoise(x * 0.5, y * 0.5, ns + 12) * 0.4, moss = ss(0.6, 0.8, vnoise(x * 0.05, y * 0.05, ns + 8)) * (1 - ss(4, 14, h));
-      const sl = ss(1, 6, Math.abs(h - this.floorZ(x + 2, y)) + Math.abs(h - this.floorZ(x, y + 2)));
-      fc[k * 3] = 0.12 + 0.18 * v + 0.03 * moss - 0.06 * sl; fc[k * 3 + 1] = 0.1 + 0.14 * v + 0.2 * moss - 0.05 * sl; fc[k * 3 + 2] = 0.13 + 0.16 * v + 0.17 * moss - 0.03 * sl;
+      const st = this.style, v = vnoise(x * 0.12, y * 0.12, ns + 7) * 0.6 + vnoise(x * 0.5, y * 0.5, ns + 12) * 0.4;
+      const moss = ss(0.6, 0.78, vnoise(x * 0.05, y * 0.05, ns + 8)) * (1 - ss(4, 16, h));
+      const sl = ss(0.8, 5, Math.abs(h - this.floorZ(x + 1.5, y)) + Math.abs(h - this.floorZ(x, y + 1.5)));
+      const crack = 1 - ss(0, 0.035, Math.abs(vnoise(x * 0.09, y * 0.09, ns + 15) - 0.5));
+      const zone = vnoise((x - O.x) * 0.011 + 7, (y - O.y) * 0.011, ns + 6), spark = hash2(i, j, ns) > 0.985 ? 1 : 0;
+      let c = mix3(st.rock, st.alt, v);
+      c = mix3(c, [0.3, 0.28, 0.26], ss(0.38, 0.5, zone) * (1 - ss(0.55, 0.66, zone)) * 0.35);   // pale scree between zones
+      c = mix3(c, st.moss, moss * 0.8);
+      c = c.map((q) => q * (1 - 0.35 * sl) * (1 - 0.55 * crack));
+      const sh = HUES[(i + j) % HUES.length];
+      fc[k * 3] = c[0] + spark * sh[0] * 0.5; fc[k * 3 + 1] = c[1] + spark * sh[1] * 0.5; fc[k * 3 + 2] = c[2] + spark * sh[2] * 0.5;
     }
-    root.add(gridMesh(nf, nf, O.x - ext, O.y - ext, FG, H, fc, null, false, vcMat()));
+    root.add(gridMesh(nf, nf, O.x - ext, O.y - ext, FG, H, fc, null, false, vcMat(g, 1.1)));
     // ceiling, and the light from the hole you came through
     const cg = new THREE.CircleGeometry(this.rTop + 30, 64, 0, TAU), cp = cg.attributes.position;
-    for (let i = 0; i < cp.count; i++) cp.setZ(i, -4 * vnoise(cp.getX(i) * 0.08, cp.getY(i) * 0.08, ns + 9));
-    cg.rotateX(Math.PI); cg.computeVertexNormals();
-    const ceil = own(new THREE.Mesh(cg, clayMaterial([0.07, 0.06, 0.08], 0.95))); ceil.position.set(O.x, O.y, this.CEIL); root.add(ceil);
+    const cu = cg.attributes.uv, ccl = [];
+    for (let i = 0; i < cp.count; i++) { cp.setZ(i, -4 * vnoise(cp.getX(i) * 0.08, cp.getY(i) * 0.08, ns + 9)); cu.setXY(i, cp.getX(i) / 5, cp.getY(i) / 5); ccl.push(...this.style.rock.map((q) => q * 0.4)); }
+    cg.setAttribute('color', new THREE.Float32BufferAttribute(ccl, 3)); cg.rotateX(Math.PI); cg.computeVertexNormals();
+    const ceil = own(new THREE.Mesh(cg, vcMat(g))); ceil.position.set(O.x, O.y, this.CEIL); root.add(ceil);
     const L = this.ledge;
     this.shaft = fxMesh(tubeGeo(1.6, 2.4, this.CEIL - L.z, 24), [1.0, 0.85, 0.6, 0.12], 0.7, root); this.shaft.position.set(L.x, L.y, L.z);
     this.lights.push({ pos: V(L.x, L.y, L.z + 5), col: [1, 0.85, 0.65], k: 22, dist: 18 });
     // platforms
     const fb = A.box('fungus'), fw = Math.max(fb.max.x - fb.min.x, fb.max.y - fb.min.y), fh = fb.max.z - fb.min.z;
-    const stemMat = clayMaterial([0.62, 0.58, 0.52], 0.9), rockMat = clayMaterial([0.2, 0.17, 0.2], 0.95);
+    const rockMat = clayMaterial([0.2, 0.17, 0.2], 0.95);
     const halo = HUES.map(() => [[], []]);
     for (const p of this.plats) {
       const hi = p.hue ? HUES.indexOf(p.hue) : 0;
@@ -488,13 +561,11 @@ export class Chasm extends Region {
         gill.position.set(p.x, p.y, p.z - p.thick * 0.35);
         halo[hi][0].push([p.x, p.y, p.z - p.thick * 0.6]); halo[hi][1].push(p.r * 1.5);
       } else {
-        const s = (p.r * 2) / fw * 1.05, top = fh * s;
-        glowify(A.make('fungus', root, [p.x, p.y, p.z - top], rand(0, 360), s), p.hue, p.chest ? 0.55 : 0.34);
-        const stemTop = p.z - top * 0.5, fz = this.floorZ(p.x, p.y) - 1, sh = Math.max(0.5, stemTop - fz), sr = p.r * 0.22;
-        const sg = new THREE.CylinderGeometry(sr * 0.85, sr * 1.35, sh, 14, Math.max(2, Math.ceil(sh / 3))).rotateX(Math.PI / 2).translate(0, 0, sh / 2), sp = sg.attributes.position;
-        for (let i = 0; i < sp.count; i++) { const x = sp.getX(i), y = sp.getY(i), z = sp.getZ(i), w = 1 + 0.16 * Math.sin(z * 0.5 + x * 2) + 0.1 * Math.sin(z * 1.7); sp.setXYZ(i, x * w + Math.sin(z * 0.09 + p.x) * sr * 0.6, y * w + Math.cos(z * 0.07 + p.y) * sr * 0.6, z); }
-        sg.computeVertexNormals();
-        const stem = own(new THREE.Mesh(sg, stemMat)); stem.position.set(p.x, p.y, fz); root.add(stem);
+        const s = (p.r * 2) / fw * 1.05, top = fh * s, fz = this.floorZ(p.x, p.y) - 0.6;
+        const lean = 0.03 + R() * 0.05, ld = R() * TAU;
+        glowify(tallFungus(A, root, p.x, p.y, p.z, s, fz, R() * TAU, lean, ld), p.hue, p.chest ? 0.55 : 0.34);
+        const L = lean * (p.z - s * (1 - STEM_TOP) - fz);
+        this.stems.push({ x: p.x, y: p.y, r: p.r * 0.3, top: p.z - s * 0.5, bot: fz, lx: Math.cos(ld) * L, ly: Math.sin(ld) * L });
         halo[hi][0].push([p.x, p.y, p.z - top * 0.55]); halo[hi][1].push(p.r * 1.7);
       }
       if (!p.wild) this.lights.push({ pos: V(p.x, p.y, p.z - 1.6), col: p.hue, k: 34, dist: 26 });
@@ -556,11 +627,12 @@ export class Chasm extends Region {
     for (const p of this.plats) { const b = p.z - p.thick; if (b > z + 0.1 && b < best && Math.hypot(x - p.x, y - p.y) < p.r * 0.92) best = b; }
     return best;
   }
+  _stemAt(s, z) { const u = clamp((z - s.bot) / Math.max(1, s.top - s.bot), 0, 1), w = Math.sin(u * Math.PI) * (1 - u * 0.3); return [s.x + s.lx * w, s.y + s.ly * w]; }
   push(x, y, z, rad) {
     for (const s of this.stems) {
       if (z > s.top) continue;
-      const dx = x - s.x, dy = y - s.y, d = Math.hypot(dx, dy), lim = s.r + rad;
-      if (d < lim && d > 1e-4) { x = s.x + dx / d * lim; y = s.y + dy / d * lim; }
+      const [sx, sy] = this._stemAt(s, z), dx = x - sx, dy = y - sy, d = Math.hypot(dx, dy), lim = s.r + rad;
+      if (d < lim && d > 1e-4) { x = sx + dx / d * lim; y = sy + dy / d * lim; }
     }
     const dx = x - this.O.x, dy = y - this.O.y, r = Math.hypot(dx, dy), lim = this.RwA(Math.atan2(dy, dx), z + 1) - rad - 0.3;
     if (r > lim) { x = this.O.x + dx / r * lim; y = this.O.y + dy / r * lim; }
@@ -571,7 +643,7 @@ export class Chasm extends Region {
     const dx = x - this.O.x, dy = y - this.O.y;
     if (Math.hypot(dx, dy) > this.RwA(Math.atan2(dy, dx), z) + 0.3) return true;
     for (const p of this.plats) if (z < p.z + 0.1 && z > p.z - p.thick && Math.hypot(x - p.x, y - p.y) < p.r * 0.9) return true;
-    for (const s of this.stems) if (z < s.top && Math.hypot(x - s.x, y - s.y) < s.r) return true;
+    for (const s of this.stems) { if (z >= s.top) continue; const [sx, sy] = this._stemAt(s, z); if (Math.hypot(x - sx, y - sy) < s.r) return true; }
     return false;
   }
   vineNear(p, rad = 0.85) {

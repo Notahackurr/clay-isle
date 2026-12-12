@@ -84,12 +84,12 @@ export class Items {
     this.save(); this.g.player.refreshWeapons(); this._hud();
     if (announce) {
       const tips = {
-        shovel: this.g.touch ? 'Tap the SHOVEL slot, then DIG on dry land to break into the chasms below.' : 'Press 3 for the shovel, then click on dry land to dig down into the chasms below.',
-        rcrossbow: 'Fires a fan of three heavy bolts. Equip it in the ranged slot (2).',
-        csword: 'Hits harder and reaches further. Equipped as your blade (1).',
-        m4: 'Hold aim and keep firing: fully automatic. Ranged slot (2).',
+        shovel: this.g.touch ? 'Shovel slot, then DIG on dry land.' : 'Slot 3, then click on dry land to dig.',
+        rcrossbow: 'Three bolts per shot. Ranged slot (2).',
+        csword: 'More damage, longer reach. Blade slot (1).',
+        m4: 'Automatic. Ranged slot (2).',
       };
-      this.g.banner(`${it.name}!`, tips[id] || 'Equipped.', 3.6);
+      this.g.banner(it.name, tips[id] || 'Equipped', 3);
     }
   }
   addGems(n, quiet = false) {
@@ -109,7 +109,7 @@ export class Items {
     if (c.kind === 'weapon') {
       const next = MAZE_PRIZES.find((id) => !this.has(id));
       if (next) { this.grant(next); this.s.prizes++; this.save(); }
-      else { this.dropGem(c.pos, 14); g.banner('A hoard of crystal!', 'Feed the gems to the shrine at the top of the island.', 3); }
+      else { this.dropGem(c.pos, 14); g.banner('Crystal', 'Spend it at the shrine on the summit.', 3); }
       this.dropGem(c.pos, 4);
     } else {
       const layer = g.region?.layer || 0;
@@ -119,7 +119,7 @@ export class Items {
 
   // ---------------------------------------------------------------- equipment
   select(slot) {
-    if (slot === 'tool' && !this.has('shovel')) { this.g.banner('', 'No tool yet. Treasure in the sea caves...', 1.4, true); return; }
+    if (slot === 'tool' && !this.has('shovel')) { this.g.banner('', 'No tool. Search the sea caves.', 1.4, true); return; }
     if (this.slot === slot) this.cycle(slot);
     this.slot = slot; this.g.player.refreshWeapons(); this._hud(); this.g.audio.play('click', 0.5);
   }

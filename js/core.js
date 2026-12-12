@@ -2,7 +2,7 @@
 // Gameplay runs in the native build's coordinates: x, y on the ground, z up.
 
 export const C = {
-  TITLE: 'Clay Isle: Relic Run',
+  TITLE: 'Clay Isle',
   SITES: {
     spawn: { x: 0, y: 70, r: 6, name: 'Shipwreck Beach' },
     bolt: { x: -48, y: 14, r: 13, name: 'Trial of Bolts' },

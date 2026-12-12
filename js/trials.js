@@ -71,10 +71,10 @@ class Trial {
   prompt() { return this.state === 'idle' && this.nearPad() ? `Begin the ${this.title}` : null; }
   interact() { if (this.state === 'idle' && this.nearPad()) { this.start(); return true; } return false; }
   start() { this.state = 'active'; this.t = 0; this.g.banner(this.title, this.hint, 2.2); this.g.audio.play('ok', 0.8); }
-  fail(why = 'Out of time!') { this.state = 'idle'; this.g.banner('Trial failed', why + '  Step on the pad to retry.', 2.2); this.g.audio.play('bad', 0.9); this.reset(); }
+  fail(why = 'Out of time') { this.state = 'idle'; this.g.banner('Failed', why + '. Step on the pad to retry.', 2.2); this.g.audio.play('bad', 0.9); this.reset(); }
   complete() {
     this.state = 'done'; this.pad.visible = false;
-    this.g.audio.play('chime', 1); this.g.banner(`${this.title} complete!`, 'A relic rises.', 2.4);
+    this.g.audio.play('chime', 1); this.g.banner(this.title, 'Complete', 2.2);
     this.g.spawnRelic(this.key, this.x, this.y); this.reset();
   }
   reset() {}
@@ -103,7 +103,7 @@ class Target {
   takeHit(dmg, d, src) {
     if (!this.alive) return;
     const g = this.tr.g;
-    if (src !== 'bolt') { g.banner('', g.touch ? 'Bolts only! Hold AIM, then tap FIRE.' : 'Bolts only! Hold right mouse to aim.', 1.2, true); return; }
+    if (src !== 'bolt') { g.banner('', g.touch ? 'Bolts only. Hold AIM, tap FIRE.' : 'Bolts only. Right mouse to aim.', 1.2, true); return; }
     this.alive = false; this.downT = 0;
     g.fx.sparkle(this.hitCenter(), C.RELIC_COLORS.bolt, { n: 16, speed: 5 });
     this.tr.hits++;
@@ -123,7 +123,7 @@ class Target {
 
 export class BoltTrial extends Trial {
   constructor(game) {
-    super(game, 'bolt', 'Trial of Bolts', 'Shoot all six targets with your crossbow in 30 seconds.');
+    super(game, 'bolt', 'Trial of Bolts', 'Six targets, 30 seconds. Crossbow only.');
     this.targets = [];
     for (let i = 0; i < 6; i++) {
       const a = (-60 + i * 24 + 90 + headingOf(-this.x, -this.y)) * RAD, r = 7.5 + (i % 3) * 1.6;
@@ -140,7 +140,7 @@ export class BoltTrial extends Trial {
     if (this.state === 'active') {
       this.timeLeft -= dt;
       if (this.hits >= this.targets.length) this.complete();
-      else if (this.timeLeft <= 0) this.fail('The targets outlasted you.');
+      else if (this.timeLeft <= 0) this.fail('Out of time');
     }
   }
   hittables() { return this.targets.filter((t) => t.alive); }
@@ -148,7 +148,7 @@ export class BoltTrial extends Trial {
 
 export class GustTrial extends Trial {
   constructor(game) {
-    super(game, 'ring', 'Trial of Gusts', 'Dash through the eight gust rings in order. Jump for the high ones!');
+    super(game, 'ring', 'Trial of Gusts', 'Eight rings, in order.');
     this.rings = [];
     for (let i = 0; i < 8; i++) {
       const a = i / 8 * TAU + 0.4, r = 10 + (i % 2 ? 2 : -1.5);
@@ -182,7 +182,7 @@ export class GustTrial extends Trial {
         p.stamina = C.PLAYER.stamina;
         if (this.idx >= this.rings.length) { this.complete(); return; }
       }
-      if (this.timeLeft <= 0) this.fail('The wind died down.');
+      if (this.timeLeft <= 0) this.fail('Out of time');
     }
   }
   nextRing() { return this.state === 'active' && this.idx < this.rings.length ? this.rings[this.idx].c : null; }
@@ -191,7 +191,7 @@ export class GustTrial extends Trial {
 const ECHO_COLS = [[0.95, 0.15, 0.25], [0.15, 0.85, 0.45], [0.2, 0.45, 1.0], [1.0, 0.78, 0.15]];
 export class EchoTrial extends Trial {
   constructor(game) {
-    super(game, 'echo', 'Trial of Echoes', 'Watch the totem, then step on the plates in the same order.');
+    super(game, 'echo', 'Trial of Echoes', 'Repeat the totem\'s sequence on the plates.');
     this.padPos = V(this.x, this.y - 3, height(this.x, this.y - 3));
     this.pad.position.set(this.padPos.x, this.padPos.y, this.padPos.z + 0.06);
     game.assets.make('totem', this.root, [this.x, this.y + 1.5, this.z - 0.05], 180);
@@ -244,10 +244,10 @@ export class EchoTrial extends Trial {
           if (this.inputI >= this.seq.length) {
             this.round++;
             if (this.round >= 2) this.complete();
-            else { g.audio.play('ok', 0.9); g.banner('', 'Again, longer...', 1.2, true); this._newRound(); this.phT = -1.4; }
+            else { g.audio.play('ok', 0.9); g.banner('', 'Longer', 1, true); this._newRound(); this.phT = -1.4; }
           }
         } else {
-          g.audio.play('bad', 0.9); g.camrig.shake(0.2); g.banner('', 'Wrong note! Watch again.', 1.2, true);
+          g.audio.play('bad', 0.9); g.camrig.shake(0.2); g.banner('', 'Wrong plate', 1.2, true);
           this.phase = 'show'; this.phT = -1.2; this.inputI = 0;
         }
       }
@@ -265,7 +265,7 @@ export class EchoTrial extends Trial {
 
 export class MobPit extends Trial {
   constructor(game) {
-    super(game, 'mob', 'Mudling Pit', 'Survive two waves of mudlings!');
+    super(game, 'mob', 'Mudling Pit', 'Two waves.');
     this.R = 11.5;
     this.pad.visible = false;
     const ends = C.PATHS.filter((pl) => Math.hypot(pl[pl.length - 1][0] - this.x, pl[pl.length - 1][1] - this.y) < 16);
@@ -355,7 +355,7 @@ export class Summit {
     g.fx.sparkle(m.gem.position, C.RELIC_COLORS[key], { n: 24, speed: 5 });
     if (Object.values(this.mono).every((q) => q.lit)) {
       this.open = true;
-      g.banner('The summit seal breaks!', 'Climb to the summit. Something stirs in the kiln...', 3);
+      g.banner('Summit open', 'Climb to the summit.', 3);
       g.audio.play('boom', 0.8, 0.7); g.camrig.shake(0.3);
     }
   }
@@ -443,7 +443,7 @@ export class Extraction {
     this.vortex.visible = true; this.beam.visible = true;
     g.atmo.setMood('portal', 1); g.atmo.setMood('boss', 0);
     g.audio.play('portal', 1); g.camrig.shake(0.25);
-    g.banner('A vortex tears open!', 'Your extraction team is inbound. Hold the summit.', 3);
+    g.banner('Extraction inbound', 'Hold the summit.', 3);
   }
   canBoard() {
     const p = this.g.player;

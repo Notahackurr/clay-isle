@@ -16,7 +16,7 @@ function floatAttr(a, n) {
   return new THREE.BufferAttribute(out, n);
 }
 // every mesh of a normalised prop baked into the prop's own (z-up, island) space
-function bakedParts(root) {
+export function bakedParts(root) {
   root.updateMatrixWorld(true);
   const inv = root.matrixWorld.clone().invert(), out = [];
   root.traverse((m) => {

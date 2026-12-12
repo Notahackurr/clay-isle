@@ -1,4 +1,4 @@
-// Clay Isle: Relic Run (web) - boot, main loop, modes, relic flow, camera rig and shared queries.
+// Clay Isle (web) - boot, main loop, modes, relic flow, camera rig and shared queries.
 import * as THREE from 'three';
 import { C, CLOCK, clamp, damp, lerp, wrapDeg, height, setGrid, rand, mergeGrid, GROUND, groundAt, waterAt, ceilAt, darkness, SEA, hash2, TAU } from './core.js';
 import { Ocean } from './ocean.js';
@@ -226,9 +226,9 @@ export class Game {
   title() {
     this.mode = 'title';
     const body = this.touch
-      ? 'Recover five relics from the trials, the Mudling Pit and the Kiln Golem, then hold the summit for extraction. The sea has no edge: dive into the dark sea caves for their treasure.\n\nLeft thumb: move (push to the edge to sprint)  ·  Right thumb: drag to look, tap to slash\nSLASH x3 combo  ·  JUMP then SLASH: ground slam  ·  AIM then SLASH fires  ·  slots 1-3 pick blade / ranged / shovel\nSwimming: look and push to steer, JUMP rises, DOWN dives'
-      : 'Recover five relics from the trials, the Mudling Pit and the Kiln Golem, then hold the summit for extraction. The sea has no edge: dive into the dark sea caves for their treasure.\n\nWASD move  ·  Mouse look  ·  Space jump  ·  Shift sprint  ·  Ctrl roll  ·  1/2/3 or wheel: blade / ranged / shovel\nClick slash (x3 combo)  ·  Jump + click: ground slam  ·  Right click aim  ·  R quick shot  ·  Q lock  ·  E interact\nSwimming: mouse + W steer in 3D  ·  Space rise  ·  Ctrl / C / X dive';
-    this.hud.showScreen('title', 'Clay Isle', 'RELIC RUN', body, this.touch ? 'Tap to begin' : 'Click or press Enter to begin');
+      ? 'Five relics. Three trials, the pit, the golem. Then hold the summit for extraction.\n\nLeft thumb: move (push to the edge to sprint)  ·  Right thumb: drag to look, tap to slash\nSLASH x3 combo  ·  JUMP then SLASH: ground slam  ·  AIM then SLASH fires  ·  slots 1-3 pick blade / ranged / shovel\nSwimming: look and push to steer, JUMP rises, DOWN dives'
+      : 'Five relics. Three trials, the pit, the golem. Then hold the summit for extraction.\n\nWASD move  ·  Mouse look  ·  Space jump  ·  Shift sprint  ·  Ctrl roll  ·  1/2/3 or wheel: blade / ranged / shovel\nClick slash (x3 combo)  ·  Jump + click: ground slam  ·  Right click aim  ·  R quick shot  ·  Q lock  ·  E interact\nSwimming: mouse + W steer in 3D  ·  Space rise  ·  Ctrl / C / X dive';
+    this.hud.showScreen('title', 'Clay Isle', '', body, this.touch ? 'Tap to begin' : 'Click or press Enter');
   }
   start() {
     this.hud.hideScreen();
@@ -237,7 +237,7 @@ export class Game {
     p.teleport(s.x, s.y - 2, 180);
     this.camrig.yaw = 180; this.camrig.pos = V(p.pos.x, p.pos.y + 8, p.pos.z + 4);
     this.audio.play('ok', 0.7);
-    this.banner('Shipwreck Beach', 'Antler-1 is down. Find the five relics. The trails lead to the trials.', 4);
+    this.banner('Shipwreck Beach', 'Five relics. Follow the trails.', 3.5);
     if (this.touch) { const el = document.documentElement; (el.requestFullscreen || el.webkitRequestFullscreen)?.call(el)?.catch?.(() => {}); }
   }
   pause(on) {
@@ -253,8 +253,8 @@ export class Game {
   }
   win() {
     this.mode = 'win'; this.controls.capture(false); this.audio.play('chime', 1);
-    this.hud.showScreen('win', 'Extracted!', 'Antler-1 rides the vortex home with all five relics.',
-      `Time  ${this._fmt(this.playTime)}\nFalls  ${this.player.deaths}\nMudlings squashed  ${this.kills}`, 'Thanks for playing  ·  tap to play again');
+    this.hud.showScreen('win', 'Extracted', 'Five of five relics.',
+      `Time  ${this._fmt(this.playTime)}\nFalls  ${this.player.deaths}\nKills  ${this.kills}`, 'Tap to play again');
   }
   _fmt(t) { return `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`; }
 
@@ -490,7 +490,7 @@ export class Game {
       this._setRegion(new Maze(this, cave));
       this.player._startSwim();
       this._snapCam();
-      this.banner('Sea Cave', this.items.s.prizes < 4 ? 'The tunnels twist and dive. Treasure waits in the deepest chamber. The green ring leads back out.' : 'Crystal waits in the dead ends. The green ring leads back out.', 3.4);
+      this.banner('Sea Cave', this.items.s.prizes < 4 ? 'Treasure in the deepest chamber. The ring leads out.' : 'Crystal in the dead ends. The ring leads out.', 3);
     });
   }
   leaveRegion() {
@@ -506,7 +506,7 @@ export class Game {
         p.teleport(c.x + Math.cos(a) * 6, c.y + Math.sin(a) * 6, null, c.z + 3);
         if (p.state !== 'swim') p._startSwim();
         this._caveCd = 4;
-        this.banner('', 'Back in the open sea.', 1.6, true);
+        this.banner('', 'Open sea', 1.4, true);
         this._snapCam();
         return;
       } else {
@@ -514,12 +514,12 @@ export class Game {
         if (top.kind === 'island') {
           this._setRegion(null);
           p.teleport(top.x, top.y + 1.2, null);
-          this.banner('', 'Back on the island.', 1.6, true);
+          this.banner('', 'Surface', 1.4, true);
         } else {
           const C2 = new Chasm(this, top.layer, top.seed);
           this._setRegion(C2);
           p.teleport(top.x, top.y, null, C2.ground(top.x, top.y, 1e9) + 0.05);
-          this.banner(`Chasm layer ${top.layer}`, 'Climb the vines to the ledge to keep going up.', 2.2, true);
+          this.banner(`Chasm layer ${top.layer}`, 'Vines lead up to the ledge.', 2.2, true);
         }
       }
       p._toMove?.();
@@ -530,15 +530,15 @@ export class Game {
     const R = this.region;
     if (R) {
       if (R.kind !== 'chasm') return 'Nothing to dig here.';
-      return R.onFloor() ? true : 'Dig at the floor of the chasm to go deeper.';
+      return R.onFloor() ? true : 'Dig from the chasm floor.';
     }
-    if (this.player.state !== 'move' || !this.player.onGround) return 'Stand on solid ground to dig.';
-    if (this.waterZ(pt.x, pt.y) - height(pt.x, pt.y) > -0.05) return 'Too wet to dig. Find dry ground.';
-    if (Math.hypot(pt.x, pt.y) < C.SEAL_R + 3) return 'The summit rock is too hard to dig.';
+    if (this.player.state !== 'move' || !this.player.onGround) return 'Stand on solid ground.';
+    if (this.waterZ(pt.x, pt.y) - height(pt.x, pt.y) > -0.05) return 'Too wet to dig.';
+    if (Math.hypot(pt.x, pt.y) < C.SEAL_R + 3) return 'Too hard to dig.';
     const pit = this.trialByKey.mob;
-    if (Math.hypot(pt.x - pit.x, pt.y - pit.y) < pit.R + 2) return 'The pit floor is packed too hard.';
-    if (this.trials.some((t) => t.state === 'active') || this.bossState === 'fight') return 'Not now!';
-    if (this.extraction.active()) return 'Extraction is coming. No time to dig!';
+    if (Math.hypot(pt.x - pit.x, pt.y - pit.y) < pit.R + 2) return 'Too hard to dig.';
+    if (this.trials.some((t) => t.state === 'active') || this.bossState === 'fight') return 'Not now.';
+    if (this.extraction.active()) return 'Extraction is inbound.';
     return true;
   }
   digDown(pt) {
@@ -557,7 +557,7 @@ export class Game {
       this._setRegion(new Chasm(this, layer, R ? R.seed : this.digSeed));
       this.player._toMove();
       this._snapCam();
-      this.banner(`Chasm layer ${layer}`, layer === 1 ? 'Glowing caps break a fall, long drops hurt. Vines climb back up; the ledge leads home.' : 'Deeper and darker. Reach the floor to dig again.', 3.4);
+      this.banner(`Chasm layer ${layer}`, layer === 1 ? 'Long drops hurt. Vines climb back up.' : 'Reach the floor to dig deeper.', 3);
     }, 0.45);
   }
   // ---------------- wildlife: crabs on the beaches, beetles in the woods, bats by night, eels in the deep
@@ -594,7 +594,7 @@ export class Game {
   }
   onPlayerDown() {
     this.hud.hurt(1);
-    this.banner('Antler-1 is down!', 'Regrouping at the last checkpoint...', 2.4);
+    this.banner('Down', 'Back to the last checkpoint', 2.2);
     for (const t of this.trials) t.onPlayerDown();
     if (this.bossState === 'fight' && this.boss.active) this._bossFail = true;
     this.controls.resetAim();
@@ -605,7 +605,7 @@ export class Game {
       this.boss.reset();
       for (const e of this.enemies) if (e.home === 'boss' && e.alive) e.alive = false;
       this.summit.arena = false; this.bossState = 'open'; this.atmo.setMood('boss', 0);
-      this.banner('Grumbleback slumbers again', 'Return to the summit when ready.', 2.6);
+      this.banner('Grumbleback rests', 'Return to the summit when ready.', 2.4);
     }
     const cp = this.player.checkpoint;
     for (const e of this.enemies) if (e.alive && e.home === 'world' && e.pos.distanceTo(cp) < 10) e.pos.copy(e.origin);
@@ -623,16 +623,16 @@ export class Game {
     p.checkpoint = V(pos.x, pos.y + 2.5, height(pos.x, pos.y + 2.5));
     if (key !== 'boss') this.summit.light(key);
     const n = this.relics.length;
-    if (key === 'boss') { this.banner(name + ' recovered!', 'All five relics. The sky is answering...', 3); this.bossState = 'done'; this._vortexT = 2.5; }
-    else if (n < 4) this.banner(name + ' recovered!', `${n} of 5 relics. ${this._hintNext()}`, 3.2);
-    else this.banner(name + ' recovered!', '4 of 5. The summit seal is breaking...', 3);
+    if (key === 'boss') { this.banner(name, 'Five of five relics', 3); this.bossState = 'done'; this._vortexT = 2.5; }
+    else if (n < 4) this.banner(name, `${n} of 5 relics. ${this._hintNext()}`, 3);
+    else this.banner(name, '4 of 5 relics', 3);
     if (this.bossState === 'sealed' && this.summit.open) this.bossState = 'open';
   }
   onBossDefeated() {
     this.bossState = 'done'; this.atmo.setMood('boss', 0); this.summit.arena = false;
     for (const e of this.enemies) if (e.home === 'boss' && e.alive) e.die();
     this.spawnRelic('boss', 0, 0);
-    this.banner('Grumbleback is defeated!', 'Claim the Kiln Heart.', 3);
+    this.banner('Grumbleback falls', 'Take the Kiln Heart', 3);
   }
   _bossFlow() {
     const p = this.player;
@@ -641,7 +641,7 @@ export class Game {
       this.boss.reset(); this.boss.wake();
       this.atmo.setMood('boss', 1); this.camrig.shake(0.4);
       p.checkpoint = V(0, 22, height(0, 22));
-      this.banner('Grumbleback, the Kiln Golem', 'Strike the glowing core when it flares!', 3.2);
+      this.banner('Grumbleback', 'Strike the core when it glows', 3);
     }
   }
   _interact() {
@@ -673,7 +673,7 @@ export class Game {
   objective() {
     if (this.region) return this.region.objective();
     const pp = this.player.pos, rr = Math.hypot(pp.x, pp.y);
-    if (rr > 150) return `Open sea  ·  ${this.depthLabel()}  ·  glowing rings on the sea floor lead into sea caves`;
+    if (rr > 150) return `Open sea  ·  ${this.depthLabel()}  ·  rings on the sea floor lead into caves`;
     const n = this.relics.length, ex = this.extraction.state;
     if (ex === 'opening' || ex === 'descending') return 'Hold the summit: extraction inbound';
     if (ex === 'landed') return 'Board the extraction pod';
@@ -683,7 +683,7 @@ export class Game {
     if (this.summit.open) return `Climb to the summit (${n}/5 relics)`;
     const act = this.trials.find((t) => t.state === 'active');
     if (act) return act.title;
-    if (this.relicItems.length) return 'Grab the relic!';
+    if (this.relicItems.length) return 'Take the relic';
     return `Relics ${n}/5  ·  Find: ${['bolt', 'ring', 'echo', 'mob'].filter((k) => !this.relics.includes(k)).map((k) => C.SITES[k].name).join(', ')}`;
   }
 

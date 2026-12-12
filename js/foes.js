@@ -42,7 +42,7 @@ export class Foe {
     g.audio.play('hit', 0.7, rand(1.0, 1.25));
     g.fx.burst(this.hitCenter(), this.kind === 'crab' ? [0.85, 0.2, 0.2] : this.kind === 'eel' ? [0.2, 0.25, 0.5] : [0.4, 0.25, 0.6], { n: 6, speed: 4, size: 0.1 });
     if (this.hp <= 0) this.die();
-    else if (this.state === 'tele') { this.set('recover'); g.banner('', 'Interrupted!', 0.6, true); }
+    else if (this.state === 'tele') { this.set('recover'); g.banner('', 'Interrupted', 0.6, true); }
     else if (this.state !== 'atk') this.set('hurt');
   }
   die() {

@@ -2,8 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Clay Isle: Relic Run</title>
-<meta name="claude:search" content="Clay Isle Relic Run: a claymation action-adventure game in the browser. Play Antler-1, a clay tactical deer: sword, crossbow and more, swim an endless sea into dark sea caves, dig down into glowing fungal chasms. Touch, keyboard and mouse, or gamepad.">
+<title>Clay Isle</title>
+<meta name="claude:search" content="Clay Isle: a claymation action-adventure game in the browser. Play Antler-1, a clay tactical deer: sword, crossbow and more, swim an endless sea into dark sea caves, dig down into glowing fungal chasms. Touch, keyboard and mouse, or gamepad.">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <style>
@@ -134,7 +134,7 @@ body.cine #hotbar { display: none; }
 <body>
 <canvas id="c"></canvas>
 
-<div id="load"><h1 class="txt">Clay Isle</h1><div class="bar"><i id="load-bar"></i></div><p id="load-msg">Shaping the clay…</p></div>
+<div id="load"><h1 class="txt">Clay Isle</h1><div class="bar"><i id="load-bar"></i></div><p id="load-msg">Loading</p></div>
 
 <div id="hud">
   <div id="tl" class="play-only"><div id="hearts"></div><div id="stam"><div id="stam-fill"></div></div><div id="relics"></div></div>
@@ -171,7 +171,7 @@ body.cine #hotbar { display: none; }
 <script type="module">
 import { Game } from './js/game.js';
 const bar = document.getElementById('load-bar'), msg = document.getElementById('load-msg');
-const words = { island: 'Shaping the clay…', models: 'Waking the puppets…', building: 'Planting the forest…', 'warming up': 'Firing the kiln…', ready: 'Ready' };
+const words = { island: 'Loading terrain', models: 'Loading models', building: 'Building the island', 'warming up': 'Compiling shaders', ready: 'Ready' };
 const opts = Object.fromEntries(new URLSearchParams(location.search));
 if (opts.time) opts.time = parseFloat(opts.time);
 const game = new Game(opts);

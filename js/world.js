@@ -1,7 +1,7 @@
 // The island: terrain rebuilt from the height grid, baked foliage & lanterns, instanced Meshy props
 // with wind sway, colliders and lantern lights.
 import * as THREE from 'three';
-import { C, CLOCK, TER, Colliders, height, pathDist, hash2, vnoise, rng, ss } from './core.js';
+import { C, CLOCK, TER, GROUND, Colliders, height, pathDist, hash2, vnoise, rng, ss } from './core.js';
 import { toonify, TILE_FREQ } from './look.js';
 import { colorAt } from './ocean.js';
 
@@ -10,7 +10,7 @@ const srgb2lin = (v) => Math.pow(v / 255, 2.2);
 export class World {
   constructor(game, data, bins, images, changed) {
     this.g = game;
-    this.col = new Colliders();
+    this.col = new Colliders(); GROUND.col = this.col;
     this.changed = changed;
     this._tagColliders(data);
     this._terrain(images);
@@ -24,27 +24,31 @@ export class World {
 
   // colliders from the authored data, tagged by the prop they stand on; props that had none get footprints
   _tagColliders(data) {
-    const props = data.props, used = new Set();
-    const tagOf = (x, y) => {
-      for (const [name, tag] of [['tree_round', 'tree'], ['tree_autumn', 'tree'], ['rocks', 'rock'], ['cliff', 'cliff'], ['bush', 'bush']])
-        for (const m of props[name] || []) if (Math.hypot(m[12] - x, m[13] - y) < 0.6) return tag;
-      return null;
-    };
+    const props = data.props;
+    // each prop's collider is sized from its own instance (the authored circles were far too small):
+    // rocks are domes you can climb onto, cliffs are tall domes, trees are trunks
+    const SIZE = { rock: [1.2, 1.55, 2], cliff: [2.35, 9.4, 2], tree: [0.62, 8, 0] };
+    const inst = (name, tag) => (props[name] || []).map((m) => ({ x: m[12], y: m[13], z: m[14], s: Math.hypot(m[0], m[1], m[2]), tag, name }));
+    const all = [...inst('tree_round', 'tree'), ...inst('tree_autumn', 'tree'), ...inst('rocks', 'rock'), ...inst('cliff', 'cliff')];
+    const used = new Set();
     this.rockCols = [];
+    this._addProp = (p) => {
+      const [kr, kt, sh] = SIZE[p.tag], s = p.name === 'tree_autumn' ? p.s * 0.95 : p.s;
+      const c = this.col.add(p.x, p.y, kr * s, p.tag, kt * s, sh, p.z);
+      if (p.tag === 'rock') this.rockCols.push(c);
+      return c;
+    };
+    for (const p of all) { this._addProp(p); used.add(p); }
+    // authored circles that belong to no prop (fences, walls of the old build): keep as they were
     for (const [x, y, r] of data.colliders) {
-      const tag = tagOf(x, y), c = this.col.add(x, y, r, tag);
-      if (tag === 'rock') this.rockCols.push(c);
-      if (tag === 'cliff') used.add(Math.round(x) + ',' + Math.round(y));
+      if (all.some((p) => Math.hypot(p.x - x, p.y - y) < 0.9)) continue;
+      if (props.bush?.some((m) => Math.hypot(m[12] - x, m[13] - y) < 0.6)) continue;   // bushes are soft: walk through
+      this.col.add(x, y, r, null, 3, 0);
     }
     // the wreck: a row of circles along its keel
     for (const m of props.shipwreck || []) {
-      const ax = m[0], ay = m[1], L = 9.0, cx = m[12], cy = m[13], n = 6;
-      for (let k = 0; k < n; k++) { const t = (k / (n - 1) - 0.5) * L * 0.86; this.col.add(cx + ax * t, cy + ay * t, 1.45, 'ship'); }
-    }
-    // cliffs that had no collider
-    for (const m of props.cliff || []) {
-      const s = Math.hypot(m[0], m[1], m[2]), x = m[12], y = m[13];
-      if (!this.col.near(x, y, 0.3).some((c) => c[3] === 'cliff' && Math.hypot(c[0] - x, c[1] - y) < 0.6)) this.col.add(x, y, 1.65 * s, 'cliff');
+      const ax = m[0], ay = m[1], L = 9.0, cx = m[12], cy = m[13], n = 7;
+      for (let k = 0; k < n; k++) { const t = (k / (n - 1) - 0.5) * L * 0.9; this.col.add(cx + ax * t, cy + ay * t, 1.7, 'ship', 2.6, 1); }
     }
   }
 
@@ -77,7 +81,7 @@ export class World {
     const add = (name, x, y, h, s, colR, tag) => {
       (P[name] ||= []).push(mat(x, y, h - 0.12, s, R() * Math.PI * 2));
       placed.push([x, y]);
-      if (colR) { const c = this.col.add(x, y, colR, tag); if (tag === 'rock') this.rockCols.push(c); }
+      if (colR) this._addProp({ x, y, z: h - 0.12, s, tag, name });
     };
     let n = 0;
     for (let t = 0; t < 26000 && n < 2600; t++) {
@@ -210,7 +214,7 @@ export class World {
     g.computeVertexNormals();
     const m = new THREE.MeshStandardMaterial({ vertexColors: true, map: images.clayAlb, normalMap: images.clayNrm, roughness: 0.92, metalness: 0 });
     m.normalScale.set(0.7, 0.7);
-    toonify(m, { weave: 0 });
+    toonify(m, { weave: 0, fade: false });
     this.terrainMat = m;
     // split into tiles that share vertex data so the camera skips tiles out of view
     const T = 8, step = Math.ceil((n - 1) / T);
@@ -264,7 +268,7 @@ export class World {
       } else {
         m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, side: e.name === 'foliage' ? THREE.DoubleSide : THREE.FrontSide });
         if (e.name === 'lantern') { m.map = images.clayAlb; }
-        toonify(m, { weave: e.name === 'foliage' ? 0.35 : 0.5, scale: TILE_FREQ * e.pos_scale });
+        toonify(m, { weave: e.name === 'foliage' ? 0.14 : 0.2, scale: TILE_FREQ * e.pos_scale });
       }
       const mesh = new THREE.Mesh(g, m);
       mesh.scale.setScalar(e.pos_scale);
@@ -289,8 +293,11 @@ export class World {
       a.push(t);
     }
     const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, side: THREE.DoubleSide });
-    toonify(mat, { weave: 0.35, scale: TILE_FREQ * sc });
+    toonify(mat, { weave: 0.14, scale: TILE_FREQ * sc, fade: 2.6, sway: 0.16 });
     const pa = new THREE.BufferAttribute(P, 3), na = new THREE.BufferAttribute(N, 3, true), ca = new THREE.BufferAttribute(col, 3);
+    const bend = new Float32Array(nv);
+    for (let v = 0; v < nv; v++) { const h = (P[v * 3 + 2] * sc - height(P[v * 3] * sc, P[v * 3 + 1] * sc)) / sc; bend[v] = Math.min(2, Math.max(0, h)) ** 1.5; }
+    const ba = new THREE.BufferAttribute(bend, 1);
     this.grass = [];
     for (const tris of tiles.values()) {
       tris.sort((x, y) => tkey[x] - tkey[y] || x - y);
@@ -299,7 +306,7 @@ export class World {
       const v3 = new THREE.Vector3();
       tris.forEach((t, k) => { for (let c = 0; c < 3; c++) { const v = I[t * 3 + c]; idx[k * 3 + c] = v; box.expandByPoint(v3.set(P[v * 3], P[v * 3 + 1], P[v * 3 + 2])); } });
       const g = new THREE.BufferGeometry();
-      g.setAttribute('position', pa); g.setAttribute('normal', na); g.setAttribute('color', ca);
+      g.setAttribute('position', pa); g.setAttribute('normal', na); g.setAttribute('color', ca); g.setAttribute('bend', ba);
       g.setIndex(new THREE.BufferAttribute(idx, 1));
       g.boundingBox = box; g.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
       const mesh = new THREE.Mesh(g, mat);

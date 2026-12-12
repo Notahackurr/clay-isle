@@ -35,7 +35,7 @@ export class Relic {
     this.t = 0; this.alive = true; this.pos = V(x, y, z);
     this.root.scale.setScalar(0.01);
     game.fx.sparkle(this.pos.clone().add(V(0, 0, 1.6)), col, { n: 24, speed: 5 });
-    this.col = game.world.col.add(x, y, 0.55, 'pedestal');
+    this.col = game.world.col.add(x, y, 0.62, 'pedestal', 1.15, 1);
   }
   update(dt) {
     if (!this.alive) return false;

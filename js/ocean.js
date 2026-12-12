@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { C, SEA, TER, height, seabed, darkness, hash2, vnoise, ss, clamp, lerp, rand, CLOCK } from './core.js';
 import { fxMesh, ringGeo, tubeGeo } from './fx.js';
+import { ownMaterials } from './assets.js';
 import { CreatureRig } from './rig.js';
 
 const CH = 32;
@@ -38,6 +39,26 @@ export function caveAt(i, j) {
   return { i, j, x, y, z, seed: (Math.imul(i, 73856093) ^ Math.imul(j, 19349663)) >>> 0 };
 }
 
+// sunken places worth swimming to: each has a pearl chest under a shaft of light; three pearls grow a heart
+export const SITE_CELL = 95;
+const SITE_KINDS = ['wreck', 'reef', 'stacks', 'shrine', 'grove'];
+export function siteAt(i, j) {
+  if (hash2(i, j, 91) > 0.62) return null;
+  const x = (i + 0.2 + 0.6 * hash2(i, j, 92)) * SITE_CELL, y = (j + 0.2 + 0.6 * hash2(i, j, 93)) * SITE_CELL, r = Math.hypot(x, y);
+  if (r < 112 || r > SEA.BOTTOMLESS_R - 70) return null;
+  const z = height(x, y);
+  if (z > -5) return null;
+  const c = caveAt(Math.floor(x / CAVE_CELL), Math.floor(y / CAVE_CELL));
+  if (c && Math.hypot(c.x - x, c.y - y) < 24) return null;
+  return { i, j, x, y, z, kind: SITE_KINDS[Math.floor(hash2(i, j, 94) * SITE_KINDS.length)], id: `sea:${i}:${j}` };
+}
+const CORAL = [[1.0, 0.42, 0.38], [1.0, 0.62, 0.25], [0.35, 0.95, 0.85], [0.85, 0.4, 1.0], [1.0, 0.85, 0.4]];
+function tint(obj, col, k) {
+  ownMaterials(obj);
+  obj.traverse((m) => { if (m.isMesh) { m.material.emissive = new THREE.Color(col[0] * k, col[1] * k, col[2] * k); m.material.color.multiply(new THREE.Color(0.6 + col[0] * 0.4, 0.6 + col[1] * 0.4, 0.6 + col[2] * 0.4)); m.castShadow = false; } });
+  return obj;
+}
+
 export class Ocean {
   constructor(game, mat, pal) {
     this.g = game; this.mat = mat; this.pal = pal;
@@ -56,7 +77,7 @@ export class Ocean {
     }
     this.decorDirty = false;
     this._fish(); this._eyes();
-    this.caves = new Map();
+    this.caves = new Map(); this.sites = new Map();
     this._m = new THREE.Matrix4(); this._q = new THREE.Quaternion(); this._s = V(); this._p = V(); this._e = new THREE.Euler();
   }
 
@@ -127,9 +148,15 @@ export class Ocean {
       const s = kind === 'kelp' ? 1.4 + hash2(t, kx, 36) * 2.2 : kind === 'rocks' ? 1.2 + hash2(t, ky, 37) * 2.6 : 1.0 + hash2(t, ky, 38) * 1.6;
       items.push([kind, x, y, z - 0.15, hash2(t, kx * ky, 39) * 360, s]);
     }
-    return { kx, ky, mesh: m, items, d: rc };
+    // rocks and crystals are solid: domes you can bump into, swim over and stand on
+    const wc = this.g.world.col, cols = [];
+    for (const [kind, x, y, z, , s] of items) {
+      if (kind === 'rocks') cols.push(wc.add(x, y, 1.2 * s, 'searock', 1.55 * s, 2, z));
+      else if (kind === 'crystal') cols.push(wc.add(x, y, 0.55 * s, 'searock', 1.15 * s, 2, z));
+    }
+    return { kx, ky, mesh: m, items, d: rc, cols };
   }
-  _dispose(ch) { ch.mesh.removeFromParent(); ch.mesh.geometry.dispose(); }
+  _dispose(ch) { ch.mesh.removeFromParent(); ch.mesh.geometry.dispose(); for (const c of ch.cols || []) this.g.world.col.remove(c); }
   // only what is near the camera: the water fog hides the rest (and from above the surface, more so)
   _rebuildDecor(cam) {
     this.decorDirty = false;
@@ -266,10 +293,13 @@ export class Ocean {
     const g = this.g, root = new THREE.Group();
     root.position.set(c.x, c.y, c.z);
     const A = g.assets;
+    c.cols = [];
     for (let k = 0; k < 7; k++) {
       const a = k / 7 * Math.PI * 2 + 0.3, s = 1.6 + hash2(c.i + k, c.j, 81) * 1.4;
       const n = A.make(k % 2 ? 'stalag' : 'rocks', root, [Math.cos(a) * 3.6, Math.sin(a) * 3.6, -0.3], a * 57.3, s);
       if (k % 2) n.scale.z *= 1.6;
+      const x = c.x + Math.cos(a) * 3.6, y = c.y + Math.sin(a) * 3.6;
+      c.cols.push(k % 2 ? g.world.col.add(x, y, 0.42 * s, 'searock', 2.5 * s, 0, c.z - 0.3) : g.world.col.add(x, y, Math.min(0.8 * s, 2.3), 'searock', 1.4 * s, 2, c.z - 0.3));
     }
     const portal = fxMesh(ringGeo(0, 2.3, 40), [0.2, 1.2, 1.6, 0.85], 0.8, root);
     portal.position.z = 0.15;
@@ -282,13 +312,14 @@ export class Ocean {
     return root;
   }
   _updateCaves(p) {
+    const g = this.g;
     const ci = Math.floor(p.x / CAVE_CELL), cj = Math.floor(p.y / CAVE_CELL), live = new Set();
     for (let a = -2; a <= 2; a++) for (let b = -2; b <= 2; b++) {
       const c = caveAt(ci + a, cj + b); if (!c) continue;
       const key = c.i + ',' + c.j; live.add(key);
       if (!this.caves.has(key)) { c.mesh = this._caveMesh(c); this.caves.set(key, c); }
     }
-    for (const [key, c] of this.caves) if (!live.has(key)) { c.mesh.removeFromParent(); this.caves.delete(key); }
+    for (const [key, c] of this.caves) if (!live.has(key)) { c.mesh.removeFromParent(); for (const q of c.cols || []) g.world.col.remove(q); this.caves.delete(key); }
     const t = CLOCK.envTime;
     for (const c of this.caves.values()) {
       const u = c.mesh.userData, k = 0.75 + 0.25 * Math.sin(t * 2 + c.i);
@@ -296,6 +327,103 @@ export class Ocean {
       u.beam.visible = !this.g.region;
     }
   }
+  // ---------------------------------------------------------------- sunken sites
+  _siteMesh(s) {
+    const g = this.g, A = g.assets, root = new THREE.Group(), wc = g.world.col, cols = [];
+    root.position.set(s.x, s.y, s.z); this.root.add(root);
+    const H = (k) => hash2(s.i * 31 + k, s.j * 17 - k, 97);
+    const at = (dx, dy) => height(s.x + dx, s.y + dy) - s.z;
+    const solid = (dx, dy, r, top, shape, dz = 0) => cols.push(wc.add(s.x + dx, s.y + dy, r, 'searock', top, shape, s.z + dz));
+    const rock = (dx, dy, sc) => { A.make('rocks', root, [dx, dy, at(dx, dy) - 0.3], H(dx * 7 + dy) * 360, sc); solid(dx, dy, 1.2 * sc, 1.55 * sc, 2, at(dx, dy) - 0.3); };
+    let cx = 0, cy = 0;
+    if (s.kind === 'wreck') {
+      const h = H(1) * 360, sc = 1.15 + H(2) * 0.5, ax = Math.cos(h * Math.PI / 180), ay = Math.sin(h * Math.PI / 180);
+      const w = A.make('shipwreck', root, [0, 0, at(0, 0) - 0.7 * sc], h, sc); w.rotation.x = (H(3) - 0.5) * 0.3; w.rotation.y = (H(4) - 0.5) * 0.25;
+      for (let k = 0; k < 6; k++) { const t = (k / 5 - 0.5) * 8 * sc; solid(ax * t, ay * t, 1.75 * sc, 2.3 * sc, 1, at(ax * t, ay * t) - 0.7 * sc); }
+      cx = -ay * 4.6 * sc + ax * 2.5; cy = ax * 4.6 * sc + ay * 2.5;
+      for (let k = 0; k < 4; k++) { const a = H(10 + k) * 6.28, d = 7 + H(20 + k) * 5; rock(Math.cos(a) * d, Math.sin(a) * d, 0.6 + H(30 + k) * 0.8); }
+    } else if (s.kind === 'reef') {
+      const n = 12 + Math.floor(H(1) * 8);
+      for (let k = 0; k < n; k++) {
+        const a = H(40 + k) * 6.28, d = 2.5 + Math.sqrt(H(60 + k)) * 9, dx = Math.cos(a) * d, dy = Math.sin(a) * d, col = CORAL[Math.floor(H(80 + k) * CORAL.length)];
+        if (k % 3) { const sc = 1 + H(100 + k) * 1.8; tint(A.make('crystal', root, [dx, dy, at(dx, dy) - 0.2], H(120 + k) * 360, sc), col, 0.9); solid(dx, dy, 0.55 * sc, 1.15 * sc, 2, at(dx, dy) - 0.2); }
+        else { const sc = 0.7 + H(100 + k) * 1.2; tint(A.make('rocks', root, [dx, dy, at(dx, dy) - 0.3], H(120 + k) * 360, sc), col, 0.25); solid(dx, dy, 1.2 * sc, 1.55 * sc, 2, at(dx, dy) - 0.3); }
+      }
+      for (let k = 0; k < 10; k++) { const a = H(140 + k) * 6.28, d = 6 + H(160 + k) * 8; A.make('kelp', root, [Math.cos(a) * d, Math.sin(a) * d, at(Math.cos(a) * d, Math.sin(a) * d) - 0.1], H(170 + k) * 360, 1.2 + H(180 + k) * 1.5); }
+    } else if (s.kind === 'stacks') {
+      // a ring of sea stacks rising out of the water: you can see them from the surface
+      const n = 5 + Math.floor(H(1) * 3), R = 8 + H(2) * 4;
+      for (let k = 0; k < n; k++) {
+        const a = k / n * 6.28 + H(10 + k) * 0.5, d = R * (0.85 + H(20 + k) * 0.3), dx = Math.cos(a) * d, dy = Math.sin(a) * d;
+        const sc = 4.2 + H(30 + k) * 2.4, base = at(dx, dy) - 0.5, tall = Math.max(6, -s.z - base + 1.5 + H(40 + k) * 7);
+        const st = tint(A.make('stalag', root, [dx, dy, base], H(50 + k) * 360, sc), [0.62, 0.5, 0.38], 0); st.scale.z = tall / 1.6;
+        solid(dx, dy, 0.5 * sc, tall, 0, base);
+        if (k % 2 === 0) rock(dx + Math.cos(a + 1) * 2.4, dy + Math.sin(a + 1) * 2.4, 0.6 + H(60 + k) * 0.5);
+      }
+    } else if (s.kind === 'shrine') {
+      // a drowned shrine: a totem among toppled pedestals
+      const h = H(1) * 360;
+      A.make('totem', root, [0, 0, at(0, 0) - 0.3], h, 1.3); solid(0, 0, 1.25, 6, 0, at(0, 0) - 0.3);
+      const n = 6;
+      for (let k = 0; k < n; k++) {
+        const a = k / n * 6.28 + h / 57.3, dx = Math.cos(a) * 6.5, dy = Math.sin(a) * 6.5, fallen = H(10 + k) < 0.35;
+        const pd = A.make('pedestal', root, [dx, dy, at(dx, dy) - (fallen ? 0.45 : 0.15)], H(20 + k) * 360, 1.25);
+        if (fallen) { pd.rotation.x = 1.3; } else solid(dx, dy, 0.8, 1.44, 1, at(dx, dy) - 0.15);
+      }
+      cx = Math.cos(h / 57.3 + 3.14) * 2.6; cy = Math.sin(h / 57.3 + 3.14) * 2.6;
+      for (let k = 0; k < 4; k++) { const a = H(40 + k) * 6.28, d = 10 + H(50 + k) * 4; rock(Math.cos(a) * d, Math.sin(a) * d, 0.7 + H(60 + k) * 0.6); }
+    } else {
+      // a towering kelp forest with the pearl hidden in its heart
+      for (let k = 0; k < 42; k++) {
+        const a = H(10 + k) * 6.28, d = 2.5 + Math.sqrt(H(30 + k)) * 13, dx = Math.cos(a) * d, dy = Math.sin(a) * d;
+        const kp = A.make('kelp', root, [dx, dy, at(dx, dy) - 0.1], H(50 + k) * 360, 1.8 + H(70 + k) * 2.4);
+        kp.scale.z *= Math.min(3, Math.max(1.2, (-s.z - 1) / (1.6 * kp.scale.x)));
+      }
+      for (let k = 0; k < 3; k++) { const a = H(90 + k) * 6.28; rock(Math.cos(a) * 3.5, Math.sin(a) * 3.5, 0.5 + H(95 + k) * 0.4); }
+    }
+    // the pearl chest, its glow and the shaft of light that marks the place from afar
+    const cz = at(cx, cy), opened = g.items.isOpened(s.id);
+    const node = A.make('chest', root, [cx, cy, cz], H(200) * 360, 1.1);
+    const glow = fxMesh(ringGeo(1.0, 1.4, 40), [2.4, 2.0, 2.6, 1], 0.5, root); glow.position.set(cx, cy, cz + 0.06);
+    const beam = fxMesh(tubeGeo(1.4, 3.4, Math.max(4, C.WATER_Z - s.z), 24), [1.0, 0.88, 0.6, 0.16], 0.7, root); beam.position.set(cx, cy, 0);
+    s.chest = { pos: V(s.x + cx, s.y + cy, s.z + cz), kind: 'pearl', id: s.id, opened, node, glow, beam, scale: 1.1, t: 0 };
+    if (opened) { node.visible = false; glow.visible = false; beam.visible = false; }
+    if (!opened) cols.push(wc.add(s.x + cx, s.y + cy, 0.68, 'chest', 1.0, 1, s.z + cz));
+    s.mesh = root; s.cols = cols;
+  }
+  _updateSites(p, dt) {
+    const g = this.g, ci = Math.floor(p.x / SITE_CELL), cj = Math.floor(p.y / SITE_CELL), live = new Set();
+    for (let a = -2; a <= 2; a++) for (let b = -2; b <= 2; b++) {
+      const s = siteAt(ci + a, cj + b); if (!s) continue;
+      const key = s.i + ',' + s.j; live.add(key);
+      if (!this.sites.has(key)) { this._siteMesh(s); this.sites.set(key, s); }
+    }
+    for (const [key, s] of this.sites) if (!live.has(key)) { s.mesh.removeFromParent(); for (const q of s.cols) g.world.col.remove(q); this.sites.delete(key); }
+    for (const s of this.sites.values()) {
+      const c = s.chest; c.t += dt;
+      if (!c.opened) { const k = 0.6 + 0.4 * Math.sin(c.t * 3); c.glow.material.uniforms.cs.value.set(k, k, k, 1); c.beam.material.uniforms.cs.value.set(1, 1, 1, 0.6 + 0.4 * Math.sin(c.t * 0.9)); }
+      else if (c.node.visible) {
+        c.openT += dt; const k = c.openT / 0.7;
+        c.node.rotation.z += dt * 9; c.node.scale.setScalar(1.1 * Math.max(0.01, 1 + 0.4 * Math.sin(k * Math.PI) - k));
+        c.beam.material.uniforms.cs.value.set(1, 1, 1, Math.max(0, 1 - k));
+        if (k >= 1) { c.node.visible = false; c.glow.visible = false; c.beam.visible = false; }
+      }
+    }
+  }
+  _nearChest() {
+    const p = this.g.player.pos;
+    for (const s of this.sites.values()) { const c = s.chest; if (!c.opened && Math.hypot(p.x - c.pos.x, p.y - c.pos.y) < 2.6 && Math.abs(p.z - c.pos.z) < 3) return c; }
+    return null;
+  }
+  prompt() { return !this.g.region && this._nearChest() ? 'Open the sunken chest' : null; }
+  interact() {
+    const c = !this.g.region && this._nearChest(); if (!c) return false;
+    c.opened = true; c.openT = 0; this.g.items.openChest(c);
+    for (const s of this.sites.values()) if (s.chest === c) { const q = s.cols.pop(); if (q && q[3] === 'chest') this.g.world.col.remove(q); }
+    return true;
+  }
+  sitesNear(p, R) { const out = []; for (const s of this.sites.values()) if (Math.hypot(p.x - s.x, p.y - s.y) < R) out.push(s); return out; }
+
   nearCave(p, rad = 3.2) {
     for (const c of this.caves.values()) if (Math.hypot(p.x - c.x, p.y - c.y) < rad && Math.abs(p.z - c.z) < 3.5) return c;
     return null;
@@ -312,6 +440,7 @@ export class Ocean {
     this._updateFish(dt, p, g.camUnder);
     this._updateEyes(dt, p, g.camera.position);
     this._updateCaves(p);
+    this._updateSites(p, dt);
     g.audio.setRumble?.(ss(0.45, 1, this.dark));
   }
 }

@@ -111,6 +111,13 @@ export class Items {
       if (next) { this.grant(next); this.s.prizes++; this.save(); }
       else { this.dropGem(c.pos, 14); g.banner('Crystal', 'Spend it at the shrine on the summit.', 3); }
       this.dropGem(c.pos, 4);
+    } else if (c.kind === 'pearl') {
+      this.s.pearls = (this.s.pearls || 0) + 1;
+      const n = this.s.pearls % 3;
+      if (n === 0) { this.s.hearts++; g.player.heal(99); g.banner('A heart grows', 'Three sunken pearls. Your health rises.', 3); }
+      else g.banner('Sunken pearl', `${n} of 3 toward a new heart`, 2.4);
+      this.save(); this._hud?.();
+      this.dropGem(c.pos, 6 + Math.floor(Math.random() * 5));
     } else {
       const layer = g.region?.layer || 0;
       this.dropGem(c.pos, 4 + Math.floor(Math.random() * 5) + layer * 2);

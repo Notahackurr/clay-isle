@@ -146,6 +146,10 @@ export function seabed(x, y) {
   if (r > rb + 40) return -1e6;
   let z = -3 - 9 * ss(0, 150, s) - s * 0.07 + (fbm(x * 0.03, y * 0.03, 3, 21) - 0.5) * 5 * ss(0, 40, s);
   z -= 0.6 * Math.max(0, fbm(x * 0.11, y * 0.11, 2, 29) - 0.55) * 20 * ss(10, 60, s);   // ridges and boulders
+  const cv = 1 - Math.abs(2 * vnoise(x * 0.011, y * 0.011, 41) - 1);
+  z -= 11 * ss(0.78, 0.97, cv) ** 2 * ss(30, 90, s);                                          // winding trenches
+  z += 7 * ss(0.62, 0.9, vnoise(x * 0.02 + 3, y * 0.02, 43)) ** 3 * ss(20, 70, s);           // seamounts
+  z += 0.22 * Math.sin(x * 0.42 + y * 0.18 + 3 * vnoise(x * 0.05, y * 0.05, 45)) * ss(5, 30, s) * (1 - ss(0.6, 0.8, cv));   // sand ripples
   if (r > rb - 60) z -= 500 * ss(rb - 60, rb + 40, r) ** 2;                               // the edge of the shelf
   return z;
 }
@@ -182,8 +186,13 @@ export function height(x, y) {
 }
 
 // pocket regions (cave mazes, dig chasms) replace the island's ground while the player is inside one
-export const GROUND = { region: null };
-export function groundAt(x, y, z = 1e9) { const R = GROUND.region; return R ? R.ground(x, y, z) : height(x, y); }
+export const GROUND = { region: null, col: null };
+// the island's ground: terrain, or the top of a rock or boulder you stand on
+export function groundAt(x, y, z = 1e9) {
+  const R = GROUND.region; if (R) return R.ground(x, y, z);
+  const h = height(x, y); if (!GROUND.col) return h;
+  const t = GROUND.col.standTop(x, y, z); return t > h ? t : h;
+}
 export function waterAt(x, y) { const R = GROUND.region; return R ? R.waterZ(x, y) : C.WATER_Z; }
 export function ceilAt(x, y, z) { const R = GROUND.region; return R ? R.ceil(x, y, z) : 1e9; }
 
@@ -199,14 +208,17 @@ export function pathDist(x, y) {
   return best;
 }
 
-// ---------------------------------------------------------------- colliders (static circles, spatial hash)
-// entry: [x, y, r, tag, active, top] - top is the height above the ground the collider stands (camera, bolts)
+// ---------------------------------------------------------------- colliders (circles with a height profile, spatial hash)
+// entry: [x, y, r, tag, active, top, shape, base]
+//   top: height of the collider above its base; base: the ground under its centre
+//   shape 0: a wall you can only get past by being above its top; 1: flat-topped, you can stand on it;
+//   2: a dome (rock piles, boulders): the surface falls off toward the rim, and you can stand on it
 const TOPS = { tree: 8, rock: 2.0, cliff: 10, palisade: 2.4, seal: 5.4, ship: 4.5, totem: 4.6, pedestal: 1.2, bush: 1.3, shrine: 4.5, chest: 1.0 };
 export class Colliders {
   constructor() { this.grid = new Map(); this.dynamic = []; this.CELL = 8; this._out = []; }
   key(i, j) { return i * 100003 + j; }
-  add(x, y, r, tag = null, top = null) {
-    const c = [x, y, r, tag, true, top ?? TOPS[tag] ?? 3], S = this.CELL;
+  add(x, y, r, tag = null, top = null, shape = 0, base = null) {
+    const c = [x, y, r, tag, true, top ?? TOPS[tag] ?? 3, shape, base ?? height(x, y)], S = this.CELL;
     for (let i = Math.floor((x - r) / S); i <= Math.floor((x + r) / S); i++)
       for (let j = Math.floor((y - r) / S); j <= Math.floor((y + r) / S); j++) {
         const k = this.key(i, j);
@@ -214,6 +226,16 @@ export class Colliders {
         this.grid.get(k).push(c);
       }
     return c;
+  }
+  remove(c) {
+    c[4] = false;
+    const S = this.CELL;
+    for (let i = Math.floor((c[0] - c[2]) / S); i <= Math.floor((c[0] + c[2]) / S); i++)
+      for (let j = Math.floor((c[1] - c[2]) / S); j <= Math.floor((c[1] + c[2]) / S); j++) {
+        const a = this.grid.get(this.key(i, j)); if (!a) continue;
+        const n = a.indexOf(c); if (n >= 0) a.splice(n, 1);
+        if (!a.length) this.grid.delete(this.key(i, j));
+      }
   }
   // every active collider within `pad` of (x, y): the 3x3 neighbourhood, so edges of cells never miss
   near(x, y, pad = 1.5) {
@@ -226,24 +248,60 @@ export class Colliders {
     for (const c of this.dynamic) if (c[4]) out.push(c);
     return out.slice();
   }
-  push(x, y, rad) {
+  // the collider's top surface at distance d from its centre (-inf off its footprint)
+  static surface(c, d) {
+    if (d >= c[2]) return -1e9;
+    if (c[6] === 2) { const u = d / c[2]; return c[7] + c[5] * Math.sqrt(1 - u * u); }
+    return c[7] + c[5];
+  }
+  static topZ(c) { return c[7] + c[5]; }
+  // the highest standable surface under (x, y) that a body with feet at z can step or land on
+  standTop(x, y, z = 1e9, rad = 0) {
+    let best = -1e9;
+    for (const c of this.near(x, y, rad + 0.5)) {
+      if (!c[6]) continue;
+      const s = Colliders.surface(c, Math.max(0, Math.hypot(x - c[0], y - c[1]) - rad * 0.5));
+      if (s > best && s <= z + 0.65) best = s;
+    }
+    return best;
+  }
+  // push a body of radius rad out of every collider it is inside; feet at z (null = always on the ground)
+  push(x, y, rad, z = null) {
     let hit = false;
     for (let it = 0; it < 3; it++) {
       let moved = false;
       for (const c of this.near(x, y, rad + 0.5)) {
         let dx = x - c[0], dy = y - c[1], d = Math.hypot(dx, dy);
         const m = c[2] + rad;
-        if (d < m) {
-          if (d < 1e-4) { dx = 1; dy = 0; d = 1; }
-          x = c[0] + dx / d * m; y = c[1] + dy / d * m; hit = moved = true;
+        if (d >= m) continue;
+        if (z != null) {
+          if (z >= Colliders.topZ(c) - 0.05) continue;                                  // above it
+          if (c[6]) {
+            const dd = Math.max(0, d - rad * 0.6), sf = Colliders.surface(c, dd);
+            if (z >= sf - 0.05) continue;                                                       // standing on it
+            if (z >= sf - 0.3) {                                                                // a small step up: only where the dome is gentle
+              if (c[6] !== 2) continue;
+              const u = dd / c[2]; if (c[5] * u / (c[2] * Math.sqrt(Math.max(1e-4, 1 - u * u))) < 1.0) continue;
+            }
+          }
         }
+        if (d < 1e-4) { dx = 1; dy = 0; d = 1; }
+        x = c[0] + dx / d * m; y = c[1] + dy / d * m; hit = moved = true;
       }
       if (!moved) break;
     }
     return [x, y, hit];
   }
+  // is the point inside a collider's volume
+  inside(x, y, z, pad = 0) {
+    for (const c of this.near(x, y, pad + 0.2)) {
+      const d = Math.hypot(x - c[0], y - c[1]);
+      if (d < c[2] + pad && z < (c[6] ? Colliders.surface(c, Math.max(0, d - pad)) : Colliders.topZ(c)) && z > c[7] - 2) return true;
+    }
+    return false;
+  }
   // first collider a segment passes through (2D, below each collider's top); returns the fraction along it
-  segment(ax, ay, az, bx, by, bz, rad, groundAt) {
+  segment(ax, ay, az, bx, by, bz, rad) {
     const dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy;
     if (L2 < 1e-6) return 1;
     let best = 1;
@@ -257,7 +315,7 @@ export class Colliders {
       const t = (-b - Math.sqrt(disc)) / L2;
       if (t < 0 || t >= best) continue;
       const z = az + (bz - az) * t;
-      if (z > groundAt(c[0], c[1]) + c[5]) continue;
+      if (z > Colliders.topZ(c) || z < c[7] - 3) continue;
       best = t;
     }
     return best;

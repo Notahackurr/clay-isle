@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { C, CLOCK, clamp, lerp, lerpCol, ss, height, TER } from './core.js';
 
-export const WEAVE_K = 0.5;
+export const WEAVE_K = 0.2;
 export const TILE_FREQ = 1 / (0.035 * 16);   // one thread ~3.5 cm, 16 threads per tile
 export const SHADOW_FLOOR = 0.30;
 
@@ -31,18 +31,26 @@ export function setWeaveTexture(t) { weaveTex = t; }
 
 // add the woven-cloth overlay to a standard material
 export const TOON = new WeakMap();   // material -> { weave uniforms, csc }
-export function toonify(mat, { weave = WEAVE_K, scale = TILE_FREQ } = {}) {
+export const WIND_T = { value: 0 };   // shared clock for grass sway
+export function toonify(mat, { weave = WEAVE_K, scale = TILE_FREQ, fade = true, sway = 0 } = {}) {
   if (!mat || TOON.has(mat)) return mat;
-  const u = { weaveTex: { value: weaveTex }, weaveK: { value: weave }, weaveScale: { value: scale } };
+  const u = { weaveTex: { value: weaveTex }, weaveK: { value: weave }, weaveScale: { value: scale }, nearFade: { value: fade === true ? 1.5 : +fade || 0 } };
   const csc = { value: new THREE.Vector4(1, 1, 1, 1) };
   TOON.set(mat, { u, csc });
   const useWeave = weave > 0;
   mat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, u); sh.uniforms.csc = csc;
-    sh.vertexShader = 'varying vec3 vWeavePos;\nvarying vec3 vWeaveNrm;\n' + sh.vertexShader.replace(
-      '#include <begin_vertex>', '#include <begin_vertex>\n\tvWeavePos = position;\n\tvWeaveNrm = normal;');
-    sh.fragmentShader = 'varying vec3 vWeavePos;\nvarying vec3 vWeaveNrm;\nuniform sampler2D weaveTex;\nuniform float weaveK;\nuniform float weaveScale;\nuniform vec4 csc;\n' +
+    if (sway) sh.uniforms.windT = WIND_T;
+    sh.vertexShader = 'varying vec3 vWeavePos;\nvarying vec3 vWeaveNrm;\n' + (sway ? 'attribute float bend;\nuniform float windT;\n' : '') + sh.vertexShader.replace(
+      '#include <begin_vertex>', '#include <begin_vertex>\n\tvWeavePos = position;\n\tvWeaveNrm = normal;' + (sway ? `
+	{ float gust = 0.6 + 0.4 * sin( windT * 0.35 + position.x * 0.02 );
+	  transformed.xy += vec2( sin( windT * 1.7 + position.x * 0.45 + position.y * 0.21 ), cos( windT * 1.3 + position.y * 0.38 ) * 0.6 ) * bend * ${sway.toFixed(3)} * gust; }` : ''));
+    sh.fragmentShader = 'varying vec3 vWeavePos;\nvarying vec3 vWeaveNrm;\nuniform sampler2D weaveTex;\nuniform float weaveK;\nuniform float weaveScale;\nuniform vec4 csc;\nuniform float nearFade;\n' +
       sh.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
+	if ( nearFade > 0.0 ) {   // screen-door fade for anything right in front of the lens (foliage, trunks, rocks)
+		float th = fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) );
+		if ( smoothstep( nearFade * 0.35, nearFade, length( vViewPosition ) ) < th ) discard;
+	}
 	${useWeave ? `{
 		vec3 wp = vWeavePos * weaveScale;
 		vec3 ww = pow( abs( vWeaveNrm ) / max( length( vWeaveNrm ), 1e-4 ), vec3( 4.0 ) );
@@ -52,7 +60,7 @@ export function toonify(mat, { weave = WEAVE_K, scale = TILE_FREQ } = {}) {
 	}` : ''}
 	diffuseColor *= csc;`).replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n\ttotalEmissiveRadiance *= csc.rgb;');
   };
-  mat.customProgramCacheKey = () => (useWeave ? 'weave' : 'plain');
+  mat.customProgramCacheKey = () => (useWeave ? 'weave' : 'plain') + (fade ? 'f' : '') + (sway ? 's' + sway : '');
   if (mat.opacity < 1 || mat.transparent) mat.transparent = true;
   return mat;
 }
@@ -75,15 +83,16 @@ void main() {
   float sd = max(dot(d, normalize(sun_dir)), 0.0);
   col += sun_col * (pow(sd, 900.0) * 30.0 + pow(sd, 60.0) * 0.55 + pow(sd, 6.0) * 0.18);
   if (storm_k > 0.001 && t > -0.03) {
-    vec2 q = d.xy / (max(t, 0.0) + 0.2) * 1.3 + vec2(sky_time * 0.018, sky_time * 0.007);
-    float c = fbm(q);
-    float mass = smoothstep(0.40, 0.66, c) * smoothstep(-0.03, 0.10, t);
-    float brk = pow(sd, 3.0) * (1.0 - smoothstep(0.0, 0.3, t));
-    mass *= 1.0 - 0.85 * brk;
-    vec3 storm = vec3(0.045, 0.06, 0.10) * (0.7 + 0.8 * c);
-    vec3 rim = sun_col * 0.5 * pow(sd, 2.5) * (1.0 - smoothstep(0.42, 0.58, c));
-    col = mix(col, storm + rim, mass * storm_k);
-    col += sun_col * brk * 0.3 * storm_k;
+    vec2 q = d.xy / (max(t, 0.0) + 0.18) * 0.9 + vec2(sky_time * 0.012, sky_time * 0.005);
+    float c = fbm(q) + 0.18 * fbm(q * 2.7 + 3.1);
+    float mass = smoothstep(0.52, 0.72, c) * smoothstep(-0.02, 0.14, t) * (1.0 - smoothstep(0.55, 0.95, t));
+    float lit = smoothstep(0.55, 0.95, fbm(q + normalize(sun_dir.xy + 1e-4) * 0.12) - c + 0.75);
+    lit = floor(lit * 3.0 + 0.5) / 3.0;
+    float day = clamp(dot(horizon, vec3(0.33)) * 1.5, 0.0, 1.0);
+    vec3 shade = mix(zenith * 1.1, horizon, 0.55) * mix(0.35, 0.95, day);
+    vec3 top = mix(horizon * 0.9, vec3(1.05, 1.03, 1.0), 0.75 * day) + sun_col * 0.08;
+    vec3 rim = sun_col * 0.35 * pow(sd, 3.0) * (1.0 - smoothstep(0.6, 0.75, c));
+    col = mix(col, mix(shade, top, lit) + rim, mass * storm_k);
   }
   float md = dot(d, normalize(moon_dir));
   float moon = smoothstep(0.9988, 0.9992, md);
@@ -257,7 +266,7 @@ void main() {
   vec3 o = filmic(c);
   float l = dot(o, vec3(0.299, 0.587, 0.114));
   o = mix(vec3(l), o, sat_k);
-  vec3 tone = mix(vec3(0.92, 0.92, 1.10), vec3(1.04, 1.01, 0.98), smoothstep(0.05, 0.75, l));
+  vec3 tone = mix(vec3(0.90, 0.97, 1.10), vec3(1.05, 1.01, 0.94), smoothstep(0.08, 0.7, l));
   o *= mix(vec3(1.0), tone, split_k);
   o = clamp(o, 0.0, 1.0);
   o = mix(o, o * o * (3.0 - 2.0 * o), contrast_k);
@@ -284,8 +293,8 @@ export class Post {
     this.u = {
       tex: { value: null }, bloom1: { value: null }, bloom2: { value: null }, depth_tex: { value: null },
       bloom_k: { value: 0.8 }, grain_k: { value: 0.032 }, vignette_k: { value: 0.9 }, letterbox: { value: 0 }, pillar: { value: 0 }, fade: { value: 0 }, flash: { value: 0 },
-      grade: { value: new THREE.Vector3(1, 1, 1) }, sat_k: { value: 0.972 }, split_k: { value: 0.6 }, contrast_k: { value: 0.5 },
-      env_time: { value: 0 }, texel: { value: new THREE.Vector2() }, ink_k: { value: 0.85 }, cam_near: { value: 0.15 }, cam_far: { value: 1200 },
+      grade: { value: new THREE.Vector3(1, 1, 1) }, sat_k: { value: 1.08 }, split_k: { value: 0.45 }, contrast_k: { value: 0.32 },
+      env_time: { value: 0 }, texel: { value: new THREE.Vector2() }, ink_k: { value: 0.55 }, cam_near: { value: 0.15 }, cam_far: { value: 1200 },
     };
     this.mFinal = mk(FINAL_FS, this.u);
     this.w = this.h = 0;
@@ -321,16 +330,17 @@ export class Post {
 // ---------------------------------------------------------------- day cycle
 // t, zenith, horizon, sun colour, ambient(sky), fog density
 const KEYS = [
-  [0.00, [0.012, 0.006, 0.060], [0.060, 0.030, 0.150], [0.30, 0.42, 0.95], [0.090, 0.070, 0.240], 0.0045],
-  [0.18, [0.020, 0.010, 0.090], [0.140, 0.050, 0.220], [0.32, 0.40, 0.90], [0.110, 0.080, 0.250], 0.0052],
-  [0.235, [0.12, 0.08, 0.42], [1.30, 0.42, 0.70], [2.20, 1.10, 0.90], [0.32, 0.22, 0.50], 0.0080],
-  [0.30, [0.06, 0.08, 0.15], [0.36, 0.36, 0.42], [3.50, 2.55, 1.20], [0.25, 0.28, 0.38], 0.0032],
-  [0.50, [0.05, 0.07, 0.13], [0.32, 0.35, 0.42], [3.80, 2.80, 1.30], [0.25, 0.29, 0.38], 0.0030],
-  [0.68, [0.06, 0.07, 0.14], [0.40, 0.35, 0.36], [3.80, 2.50, 1.05], [0.26, 0.26, 0.36], 0.0030],
-  [0.755, [0.10, 0.04, 0.20], [1.20, 0.40, 0.22], [3.60, 1.40, 0.50], [0.22, 0.15, 0.30], 0.0030],
-  [0.80, [0.050, 0.015, 0.180], [0.38, 0.10, 0.30], [0.34, 0.40, 0.95], [0.14, 0.08, 0.30], 0.0052],
-  [0.88, [0.015, 0.008, 0.070], [0.080, 0.035, 0.170], [0.30, 0.42, 0.95], [0.095, 0.070, 0.240], 0.0045],
-  [1.00, [0.012, 0.006, 0.060], [0.060, 0.030, 0.150], [0.30, 0.42, 0.95], [0.090, 0.070, 0.240], 0.0045],
+  [0.00, [0.012, 0.010, 0.060], [0.050, 0.045, 0.140], [0.30, 0.42, 0.95], [0.085, 0.080, 0.220], 0.0040],
+  [0.18, [0.020, 0.016, 0.090], [0.120, 0.070, 0.200], [0.32, 0.40, 0.90], [0.105, 0.090, 0.240], 0.0046],
+  [0.235, [0.14, 0.16, 0.42], [1.25, 0.62, 0.48], [2.40, 1.35, 0.80], [0.34, 0.27, 0.42], 0.0060],
+  [0.30, [0.13, 0.27, 0.62], [0.78, 0.74, 0.70], [3.40, 2.75, 1.85], [0.32, 0.37, 0.48], 0.0030],
+  [0.50, [0.11, 0.29, 0.70], [0.62, 0.76, 0.88], [3.50, 3.15, 2.60], [0.34, 0.41, 0.53], 0.0018],
+  [0.64, [0.13, 0.28, 0.64], [0.86, 0.78, 0.66], [3.70, 2.85, 1.70], [0.35, 0.37, 0.45], 0.0026],
+  [0.72, [0.17, 0.22, 0.50], [1.30, 0.74, 0.38], [3.90, 2.20, 0.85], [0.34, 0.28, 0.32], 0.0032],
+  [0.77, [0.10, 0.07, 0.28], [1.05, 0.40, 0.30], [2.60, 1.10, 0.55], [0.20, 0.15, 0.28], 0.0040],
+  [0.83, [0.030, 0.020, 0.120], [0.22, 0.09, 0.24], [0.34, 0.40, 0.95], [0.12, 0.09, 0.27], 0.0046],
+  [0.90, [0.015, 0.012, 0.070], [0.070, 0.050, 0.160], [0.30, 0.42, 0.95], [0.090, 0.082, 0.225], 0.0040],
+  [1.00, [0.012, 0.010, 0.060], [0.050, 0.045, 0.140], [0.30, 0.42, 0.95], [0.085, 0.080, 0.220], 0.0040],
 ];
 function palette(t) {
   t = ((t % 1) + 1) % 1;
@@ -477,13 +487,14 @@ export class Atmosphere {
     this.hemi.intensity = P;
     // fog
     const mist = ss(0.20, 0.24, t) * (1 - ss(0.27, 0.34, t));
-    const murk = [hor[0] * 0.45 + zen[0] * 0.5, hor[1] * 0.48 + zen[1] * 0.5, hor[2] * 0.5 + zen[2] * 0.5];
+    const murk = [hor[0] * 0.72 + zen[0] * 0.3, hor[1] * 0.72 + zen[1] * 0.3, hor[2] * 0.7 + zen[2] * 0.32];
     fcol = lerpCol(murk, [murk[0] * 0.8 + 0.08, murk[1] * 0.8 + 0.09, murk[2] * 0.8 + 0.11], mist);
     let dens = fogd + mist * 0.006;
     let fc = fcol;
     const cam0 = g.camPanda(), wz = g.waterZ ? g.waterZ(cam0.x, cam0.y) : C.WATER_Z, under = !R && cam0.z < wz - 0.05;
-    g.camUnder = under || (R && R.water);
-    if (R) { fc = R.fogColor(); dens = R.fogDensity(); }
+    const rUnder = !!R && cam0.z < R.waterZ(cam0.x, cam0.y) - 0.05;
+    g.camUnder = under || rUnder;
+    if (R) { fc = R.fogColor(rUnder); dens = R.fogDensity(rUnder); }
     else if (under) {
       const dep = wz - cam0.z, k = Math.exp(-dep / 45) * lit * (0.35 + 0.65 * (1 - nk));
       fc = [0.02 * k + 0.003 * lit, 0.20 * k + 0.004 * lit, 0.24 * k + 0.006 * lit]; dens = 0.05 + 0.05 * D;
@@ -501,7 +512,7 @@ export class Atmosphere {
     U.zenith.value.set(...zen); U.horizon.value.set(...hor); U.ground.value.set(hor[0] * 0.55, hor[1] * 0.5, hor[2] * 0.45);
     U.sun_dir.value.copy(sunDir); U.sun_col.value.set(sunc[0] * (1 - nk) * 0.6 + 0.02, sunc[1] * (1 - nk) * 0.6 + 0.02, sunc[2] * (1 - nk) * 0.6 + 0.03);
     U.moon_dir.value.copy(moonDir); U.star_k.value = nk * (1 - mb * 0.6) * lit; U.aurora_k.value = mp;
-    U.storm_k.value = (1 - nk) * (1 - mp * 0.8); U.sky_time.value = CLOCK.t; U.env_time.value = CLOCK.envTime;
+    U.storm_k.value = (1 - nk * 0.6) * (1 - mp * 0.8) * 0.85; U.sky_time.value = CLOCK.t; U.env_time.value = CLOCK.envTime; WIND_T.value = CLOCK.envTime;
     const wu = this.waterU;
     wu.sun_dir.value.copy(lightDir); wu.sun_col.value.set(sunc[0] * fade, sunc[1] * fade, sunc[2] * fade);
     wu.ambient.value.set(...amb); wu.sky_col.value.set(...lerpCol(hor, zen, 0.35)); wu.fog_col.value.set(...fcol);

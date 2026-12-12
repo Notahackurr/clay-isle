@@ -57,7 +57,7 @@ export function setFxScale(mesh, r, g, b, a) { mesh.material.uniforms.cs.value.s
 
 export function clayMaterial(color, rough = 0.85) {
   const m = new THREE.MeshStandardMaterial({ color: new THREE.Color().setRGB(...color), roughness: rough, metalness: 0 });
-  return toonify(m, { weave: 0.4, scale: 1 / (0.035 * 16) });
+  return toonify(m, { weave: 0.18, scale: 1 / (0.035 * 16) });
 }
 
 // ---------------------------------------------------------------- sparks shader

@@ -39,7 +39,7 @@ export function lookBasis(fwd, up) {
 // per-instance colour scale: every model material gets a cloneable `csc` uniform
 export function prepMaterial(mat, scale) {
   mat = mat.clone();
-  toonify(mat, { scale: TILE_FREQ * scale });
+  toonify(mat, { scale: TILE_FREQ * scale, fade: 2.0 });
   return mat;
 }
 export function colorScale(obj, r, g, b, a = 1) {
@@ -60,7 +60,7 @@ export function ownMaterials(obj) {
 function cloneToon(mt) {
   const n = mt.clone();
   const t = TOON.get(mt);
-  toonify(n, { weave: t ? t.u.weaveK.value : 0.5, scale: t ? t.u.weaveScale.value : TILE_FREQ });
+  toonify(n, { weave: t ? t.u.weaveK.value : 0.2, scale: t ? t.u.weaveScale.value : TILE_FREQ, fade: t ? t.u.nearFade.value || false : true });
   return n;
 }
 

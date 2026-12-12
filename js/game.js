@@ -412,7 +412,7 @@ export class Game {
     while (s < best) {
       const q = cam.clone().addScaledVector(d, s);
       if (q.z < groundAt(q.x, q.y, q.z + 0.3) || (this.region && this.region.solid(q.x, q.y, q.z))) { best = s; break; }
-      if (!this.region) { let hit = false; for (const c of this.world.col.near(q.x, q.y, 0.1)) if (Math.hypot(q.x - c[0], q.y - c[1]) < c[2] && q.z < height(c[0], c[1]) + c[5]) { hit = true; break; } if (hit) { best = s; break; } }
+      if (!this.region && this.world.col.inside(q.x, q.y, q.z)) { best = s; break; }
       s += s < 20 ? 0.4 : 0.8;
     }
     return cam.clone().addScaledVector(d, best);
@@ -449,7 +449,7 @@ export class Game {
   ceil(x, y, z) { return ceilAt(x, y, z); }
   pushXY(x, y, z, rad) {
     if (this.region) return this.region.push(x, y, z, rad);
-    [x, y] = this.world.col.push(x, y, rad);
+    [x, y] = this.world.col.push(x, y, rad, z);
     return this.applyBarriers(x, y, rad);
   }
   depthLabel() {
@@ -647,13 +647,14 @@ export class Game {
   _interact() {
     if (this.region) { this.region.interact(); return; }
     if (this.items.interact()) return;
+    if (this.ocean?.interact()) return;
     for (const t of this.trials) if (t.interact()) return;
     this.extraction.interact();
   }
   currentPrompt() {
     if (this._xfer) return null;
     if (this.region) return this.region.prompt();
-    const s0 = this.items.prompt(); if (s0) return s0;
+    const s0 = this.items.prompt() || this.ocean?.prompt(); if (s0) return s0;
     for (const t of this.trials) { const s = t.prompt(); if (s) return s; }
     return this.extraction.prompt();
   }

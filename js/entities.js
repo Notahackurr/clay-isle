@@ -220,7 +220,8 @@ export class Player {
     const st = this.state;
     let wantV = V(), cap = 0;
     if (st === 'move') {
-      const vine = g.region?.vineNear?.(this.pos);
+      this.vineCool = Math.max(0, (this.vineCool || 0) - dt);
+      const vine = this.vineCool > 0 ? null : g.region?.vineNear?.(this.pos);
       if (vine && (this.jbuf > 0 || (!this.onGround && this.vz < 0))) { this._startClimb(vine); }
       else if (want('roll') && this.onGround && this._spend(P.roll_cost)) { this.abuf = null; this._startRoll(wl > 0.2 ? wish : this.forward()); }
       else if (inp.held.has('aim') && this.onGround) { this.abuf = null; this._startAim(); }
@@ -317,7 +318,7 @@ export class Player {
       if (this.stT > 0.18 && want('roll') && this._spend(P.roll_cost)) { this.abuf = null; this._startRoll(wl > 0.2 ? wish : this.forward()); }
       else if (this.stT > 0.3) this._toMove();
     } else if (st === 'swim') { this._swim(dt, inp, wish, wl, sprinting, want); this._visual(dt); return; }
-    else if (st === 'climb') { this._climb(dt, inp, want); this._visual(dt); return; }
+    else if (st === 'climb') { this._climb(dt, inp, wish); this._visual(dt); return; }
     else if (st === 'mantle') {
       const k = clamp(this.stT / 0.35, 0, 1);
       this.pos.lerpVectors(this.mFrom, this.mTo, k); this.pos.z += Math.sin(k * Math.PI) * 0.5;
@@ -394,8 +395,9 @@ export class Player {
 
   // ---------------------------------------------------------------- vines in the chasms
   _startClimb(v) {
-    this.vine = v; this.setState('climb'); this.vel.set(0, 0, 0); this.vz = 0; this.jbuf = 0;
-    this.pos.x = v.x + Math.cos(v.away) * 0.45; this.pos.y = v.y + Math.sin(v.away) * 0.45;
+    this.vine = v; this.setState('climb'); this.vel.set(0, 0, 0); this.vz = 0; this.jbuf = 0; this.lungeT = 0;
+    const hx = v.hx ?? v.x, hy = v.hy ?? v.y;
+    this.pos.x = hx + Math.cos(v.away) * 0.42; this.pos.y = hy + Math.sin(v.away) * 0.42;
     this.pos.z = clamp(this.pos.z, v.z0, v.z1 - 0.3);
     this.h = headingOf(-Math.cos(v.away), -Math.sin(v.away));
     this.anim.play('climb', { loop: true, fade_in: 0.12, fade_out: 0.2, tag: 'climb' });
@@ -403,19 +405,34 @@ export class Player {
   }
   _climb(dt, inp, want) {
     const v = this.vine, g = this.g;
-    const up = clamp(inp.my + (inp.held.has('jump') ? 1 : 0) - (inp.held.has('roll') ? 1 : 0), -1, 1);
-    this.pos.z += up * 3.4 * dt;
-    if (this.anim.action) this.anim.action.speed = up === 0 ? 0 : Math.sign(up) * 1.1;
+    let up = clamp(inp.my + (inp.held.has('roll') ? -1 : 0), -1, 1);
+    // jump: a quick lunge up the vine, or a leap off it when the stick points away
+    this.lungeT = Math.max(0, (this.lungeT || 0) - dt);
+    if (inp.pressed.has('jump') && this.stT > 0.15) {
+      const side = Math.hypot(want.x, want.y);
+      const ax = Math.cos(v.away), ay = Math.sin(v.away), outward = want.x * ax + want.y * ay;
+      if (side > 0.3 && (outward > 0.2 || inp.my < -0.3)) {
+        const dx = side > 0.3 ? want.x / side : ax, dy = side > 0.3 ? want.y / side : ay;
+        this.anim.stop(0.12); this._toMove(); this.vel.set(dx * 5.5, dy * 5.5, 0); this.vz = 6.5; this.knock.set(0, 0, 0);
+        this.h = headingOf(dx, dy); this.vineCool = 0.4; return;
+      }
+      if (this._spend(12)) { this.lungeT = 0.32; g.audio.play('step', 0.6); }
+    }
+    if (this.lungeT > 0) up = 1;
+    const speed = this.lungeT > 0 ? 5.2 : up < 0 ? 5 : 3.4;
+    this.pos.z += up * speed * dt;
+    if (this.anim.action) this.anim.action.speed = up === 0 ? 0 : Math.sign(up) * (this.lungeT > 0 ? 1.8 : 1.1);
     this.fallTop = this.pos.z; this.onGround = false;
     if (this.pos.z >= v.z1 - 0.2) {
-      // pull up over the rim of the cap above
+      // pull up over the rim of the step above
       const t = v.top, a = Math.atan2(t.y - v.y, t.x - v.x), into = Math.min(1.2, t.r * 0.6);
-      this.mFrom = this.pos.clone(); this.mTo = V(v.x + Math.cos(a) * into, v.y + Math.sin(a) * into, t.z);
+      this.mFrom = this.pos.clone(); this.mTo = g.region?.mantleTo?.(v) ?? V(v.x + Math.cos(a) * into, v.y + Math.sin(a) * into, t.z);
       this.anim.stop(0.15); this.setState('mantle'); return;
     }
     if (this.pos.z <= v.z0 + 0.02 && up < 0) { this.pos.z = v.z0; this.anim.stop(0.15); this._toMove(); this.onGround = true; return; }
-    if (inp.pressed.has('roll') && up >= 0 || (this.stT > 0.25 && inp.pressed.has('jump') && inp.my < -0.3)) {
-      this.anim.stop(0.15); this._toMove(); this.vel.set(Math.cos(v.away) * 3.5, Math.sin(v.away) * 3.5, 0); this.vz = 4; this.knock.set(0, 0, 0);
+    if (inp.pressed.has('roll') && inp.my >= -0.3) {
+      // let go
+      this.anim.stop(0.15); this._toMove(); this.vel.set(Math.cos(v.away) * 2.5, Math.sin(v.away) * 2.5, 0); this.vz = 0; this.knock.set(0, 0, 0); this.vineCool = 0.5;
     }
   }
 
@@ -618,13 +635,21 @@ export class Player {
     this.pos.z += this.vz * dt;
     const cz = g.ceil(this.pos.x, this.pos.y, this.pos.z);
     if (this.pos.z + 1.85 > cz && cz < 1e8) { this.pos.z = Math.max(cz - 1.85, this.pos.z - 0.5); this.vz = Math.min(this.vz, 0); }
-    gh = g.ground(this.pos.x, this.pos.y, this.pos.z + 0.6);
+    gh = g.ground(this.pos.x, this.pos.y, this.pos.z + 0.6 + Math.max(0, -this.vz * dt));   // never fall through a thin cap in one frame
     const was = this.onGround;
     if (!this.onGround) this.fallTop = Math.max(this.fallTop, this.pos.z);
     if (this.pos.z <= gh) {
-      if (!was && this.airT > 0.12) this._land(this.vz);
-      this.pos.z = gh; this.vz = 0; this.onGround = true; this.airT = 0;
-      this.fallTop = gh;
+      const k = !was && this.airT > 0.12 && this.vz < -2 ? g.region?.bounce?.({ x: this.pos.x, y: this.pos.y, z: gh }) : 0;
+      if (k) {
+        // a bounce cap: thrown back up, no fall damage
+        this.pos.z = gh; this.vz = k; this.onGround = false; this.airT = 0; this.fallTop = gh; this.jumpCut = true; this.landSquash = -0.2;
+        this.g.audio.play('land', 0.4); this.g.fx.sparkle(V(this.pos.x, this.pos.y, gh + 0.2), [1, 0.5, 0.85], { n: 14, speed: 3, size: 0.12, life: [0.4, 0.8] });
+        this.anim.play('jump', { ...JUMP_UP, fade_in: 0.06, fade_out: 0.15, hold: true, lift_cancel: true, tag: 'air' });
+      } else {
+        if (!was && this.airT > 0.12) this._land(this.vz);
+        this.pos.z = gh; this.vz = 0; this.onGround = true; this.airT = 0;
+        this.fallTop = gh;
+      }
     } else if (this.pos.z - gh < 0.25 && this.vz <= 0 && was) {
       this.pos.z = gh; this.vz = 0; this.fallTop = gh;
     } else {
@@ -1177,15 +1202,15 @@ export class Combat {
         b.m.removeFromParent(); return false;
       }
       const gh = groundAt(p1.x, p1.y, p0.z + 0.5);
-      if (p1.z < gh || g.region?.solid(p1.x, p1.y, p1.z)) {
+      if (p1.z < gh) {
         b.pos.set(p1.x, p1.y, gh + 0.05); b.m.position.copy(b.pos); b.stuck = true;
         g.fx.dust(b.pos, 3); g.audio.play('thunk', 0.35);
         return true;
       }
-      let blocked = false;
-      if (!g.region) for (const c of g.world.col.near(p1.x, p1.y, 0.2)) if (Math.hypot(p1.x - c[0], p1.y - c[1]) < c[2] && p1.z < gh + c[5]) { blocked = true; break; }
+      // walls, rocks, trunks: the bolt sticks where it struck, not dropped to the floor
+      const blocked = g.region ? g.region.solid(p1.x, p1.y, p1.z) : g.world.col.inside(p1.x, p1.y, p1.z) || g.ocean?.solid?.(p1.x, p1.y, p1.z);
+      if (blocked) { b.pos.lerpVectors(p0, p1, 0.6); b.m.position.copy(b.pos); b.stuck = true; g.fx.dust(b.pos, 2); g.audio.play('thunk', 0.4); return true; }
       b.pos.copy(p1); this._orient(b);
-      if (blocked) { b.stuck = true; g.audio.play('thunk', 0.4); }
       return true;
     });
     this.pickups = this.pickups.filter((p) => { if (p.alive) p.update(dt); return p.alive; });

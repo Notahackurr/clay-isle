@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { C, SEA, TER, height, seabed, darkness, hash2, vnoise, ss, clamp, lerp, rand, CLOCK } from './core.js';
 import { fxMesh, ringGeo, tubeGeo } from './fx.js';
+import { CreatureRig } from './rig.js';
 
 const CH = 32;
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
@@ -181,48 +182,50 @@ export class Ocean {
 
   // ---------------------------------------------------------------- fish schools
   _fish() {
-    const parts = this.g.assets.parts('fish');
+    // skinned fish (spine rig + swim cycle), each with its own mixer so the tails beat out of phase
     this.schools = [];
     for (let s = 0; s < 5; s++) {
-      const n = 9;
-      const ims = parts.map((p) => { const im = new THREE.InstancedMesh(p.geo, p.mat, n); im.frustumCulled = false; im.castShadow = false; this.root.add(im); return im; });
-      const fish = Array.from({ length: n }, (_, i) => ({ ox: rand(-2.5, 2.5), oy: rand(-2.5, 2.5), oz: rand(-1.2, 1.2), ph: rand(0, 6.28), s: rand(0.32, 0.5) }));
-      this.schools.push({ ims, fish, parts, c: V(1e5, 0, -5), v: V(), t: rand(0, 10), on: false });
+      const fish = Array.from({ length: 9 }, () => {
+        const rig = new CreatureRig(this.g.assets, 'fish');
+        rig.root.visible = false; this.root.add(rig.root);
+        rig.play('move', 0); rig.mixer.setTime(rand(0, 2));
+        return { rig, ox: rand(-2.5, 2.5), oy: rand(-2.5, 2.5), oz: rand(-1.2, 1.2), ph: rand(0, 6.28), s: rand(0.32, 0.5), yaw: 0 };
+      });
+      this.schools.push({ fish, c: V(1e5, 0, -5), v: V(), t: rand(0, 10), on: false });
     }
   }
   _updateFish(dt, p, underwater) {
     const g = this.g, deep = this.D;
     for (const [si, sc] of this.schools.entries()) {
       const wantOn = underwater && deep < 0.75 && !g.region;
-      if (!wantOn) { if (sc.on) { sc.on = false; for (const im of sc.ims) im.visible = false; } continue; }
+      if (!wantOn) { if (sc.on) { sc.on = false; for (const f of sc.fish) f.rig.root.visible = false; } continue; }
       if (!sc.on || sc.c.distanceTo(p) > 55) {
         // respawn ahead of the player somewhere in open water
         const a = rand(0, Math.PI * 2), d = rand(12, 30);
         const x = p.x + Math.cos(a) * d, y = p.y + Math.sin(a) * d, gz = g.ground(x, y, 0), wz = g.waterZ(x, y);
         if (wz - gz < 3) continue;
         sc.c.set(x, y, clamp(p.z + rand(-3, 3), gz + 1.5, wz - 1.2)); sc.on = true;
-        for (const im of sc.ims) im.visible = true;
+        for (const f of sc.fish) f.rig.root.visible = true;
       }
       sc.t += dt;
       const ang = sc.t * 0.35 + si * 1.3;
       const tgt = V(Math.cos(ang), Math.sin(ang * 0.8), 0).multiplyScalar(2.4);
       const away = sc.c.clone().sub(p); const dd = away.length();
-      if (dd < 5) tgt.add(away.normalize().multiplyScalar(4));
+      const flee = dd < 5;
+      if (flee) tgt.add(away.normalize().multiplyScalar(4));
       sc.v.lerp(tgt, 1 - Math.exp(-dt * 1.5));
       sc.c.addScaledVector(sc.v, dt);
       const gz = g.ground(sc.c.x, sc.c.y, sc.c.z), wz = g.waterZ(sc.c.x, sc.c.y);
       sc.c.z = clamp(sc.c.z, gz + 1.2, wz - 0.8);
-      if (!CLOCK.charTick && CLOCK.enabled) continue;
-      const yaw = Math.atan2(sc.v.y, sc.v.x);
-      sc.fish.forEach((f, i) => {
-        const w = sc.t * 3 + f.ph;
-        this._p.set(sc.c.x + f.ox + Math.sin(w * 0.4) * 0.6, sc.c.y + f.oy + Math.cos(w * 0.33) * 0.6, sc.c.z + f.oz + Math.sin(w * 0.5) * 0.3);
-        this._e.set(0, 0, yaw + Math.sin(w * 2.2) * 0.25); this._q.setFromEuler(this._e);
-        this._m.compose(this._p, this._q, this._s.setScalar(f.s));
-        const t = new THREE.Matrix4();
-        sc.parts.forEach((pp, j) => sc.ims[j].setMatrixAt(i, t.multiplyMatrices(this._m, pp.local)));
-      });
-      for (const im of sc.ims) im.instanceMatrix.needsUpdate = true;
+      const yaw = Math.atan2(sc.v.y, sc.v.x), spd = sc.v.length();
+      for (const f of sc.fish) {
+        const w = sc.t * 3 + f.ph, o = f.rig.root;
+        o.position.set(sc.c.x + f.ox + Math.sin(w * 0.4) * 0.6, sc.c.y + f.oy + Math.cos(w * 0.33) * 0.6, sc.c.z + f.oz + Math.sin(w * 0.5) * 0.3);
+        f.yaw += Math.atan2(Math.sin(yaw - f.yaw), Math.cos(yaw - f.yaw)) * Math.min(1, dt * 3);
+        o.rotation.set(0, 0, f.yaw); o.scale.setScalar(f.s);
+        f.rig.speed(clamp(spd / 2.4, 0.6, 1.8) * (flee ? 1.8 : 1));
+        f.rig.update(dt);
+      }
     }
   }
 

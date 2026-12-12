@@ -1,9 +1,10 @@
 // New island and underworld creatures: beach crabs, forest/cave beetles, cave bats and deep-water anglers.
 // Each one reads clearly: it notices you, telegraphs (flash + wind-up), commits to an attack, then recovers
-// (open to a punish). Procedural clay animation on Meshy models: bob, scuttle, flap and undulate.
+// (open to a punish). Meshy models rebuilt as skinned meshes with their own skeletons and clips (rig.js).
 import * as THREE from 'three';
 import { C, clamp, damp, approachAngle, headingOf, ss, lerp, rand } from './core.js';
 import { node, colorScale, ownMaterials } from './assets.js';
+import { CreatureRig } from './rig.js';
 
 const RAD = Math.PI / 180;
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
@@ -19,7 +20,8 @@ export class Foe {
     const S = this.S = FOES[kind];
     this.g = game; this.kind = kind; this.home = home; this.big = false;
     this.root = node(game.W);
-    this.body = ownMaterials(game.assets.make(S.model, this.root));
+    this.rig = new CreatureRig(game.assets, kind, S.model);
+    this.body = ownMaterials(this.rig.root); this.root.add(this.body);
     this.body.rotation.z = S.yaw * RAD;
     this.pos = V(x, y, z); this.origin = this.pos.clone(); this.vel = V(); this.knock = V();
     this.h = rand(0, 360); this.hp = this.maxHp = S.hp;
@@ -148,14 +150,18 @@ export class Foe {
   _visual(dt) {
     const s = this.state, t = this.t, k = this.kind;
     let sx = 1, sy = 1, sz = 1, bob = 0, roll = 0, pitch = 0;
-    const moving = this.vel.length() > 0.4;
-    if (k === 'crab') { if (moving) { bob = Math.abs(Math.sin(t * 14)) * 0.08; roll = Math.sin(t * 14) * 6; } }
-    else if (k === 'beetle') { if (moving) { bob = Math.abs(Math.sin(t * 11)) * 0.06; roll = Math.sin(t * 11) * 4; } }
-    else if (k === 'bat') { sx = 0.75 + 0.35 * Math.abs(Math.sin(t * 16)); bob = Math.sin(t * 5) * 0.15; }
-    else if (k === 'eel') { roll = Math.sin(t * 5) * 8; pitch = this.vel.z * 6; }
-    if (s === 'tele') { const w = ss(0, this.S.tele, this.stT); sz *= 1 + 0.25 * w; sx *= 1 - 0.1 * w; roll += Math.sin(this.stT * 60) * 4 * w; }
-    else if (s === 'atk') { sz *= 0.85; sy *= 1.25; }
-    else if (s === 'recover') { sz *= 0.9 + 0.05 * Math.sin(t * 6); }
+    const spd = this.vel.length(), moving = spd > 0.4;
+    // skeletal clips by state; locomotion speed follows ground speed
+    const R = this.rig;
+    if (s === 'tele') R.play('tele', 0.08, 0.6 / this.S.tele);
+    else if (s === 'atk') R.play('atk', 0.05, 1);
+    else if (s === 'hurt') R.play('hurt', 0.05);
+    else if (moving || k === 'bat') { R.play('move', 0.2); R.speed(k === 'bat' ? 1 : clamp(spd / this.S.speed, 0.6, 1.6)); }
+    else R.play('idle', 0.3);
+    R.update(dt);
+    if (k === 'bat') bob = Math.sin(t * 5) * 0.15;
+    else if (k === 'eel') pitch = clamp(this.vel.z * 6, -30, 30);
+    if (s === 'recover') sz *= 0.94 + 0.03 * Math.sin(t * 6);
     const sp = this.spawnT > 0 ? 1 - this.spawnT / 0.4 : 1;
     this.root.scale.set(sx * sp, sy * sp, sz * sp);
     this.root.position.set(this.pos.x, this.pos.y, this.pos.z + bob);

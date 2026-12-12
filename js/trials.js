@@ -466,7 +466,7 @@ export class Extraction {
   _place(pos, bank = 0) {
     this.team.position.copy(pos); this.team.rotation.order = 'ZXY'; this.team.rotation.y = bank * RAD;
   }
-  // --- the 9:16 boarding cutscene: the hatch swings open, the crew bursts out, grabs Antler-1 and hauls them in
+  // --- the 16:9 boarding cutscene: the hatch swings open, the crew bursts out, grabs Antler-1 and hauls them in
   _cutscene(dt) {
     const g = this.g, p = g.player, t = this.t, prev = t - dt;
     const at = (x) => prev < x && t >= x;
@@ -526,10 +526,13 @@ export class Extraction {
   }
   update(dt) {
     const g = this.g;
-    // 9:16 pillarbox while the crew does its thing
-    const want = (this.state === 'cutscene' || this.state === 'lift') ? Math.max(0, 0.5 - (innerHeight * 9 / 16) / innerWidth / 2) : 0;
-    this.pillar += (want - this.pillar) * Math.min(1, dt * 4);
+    // 16:9 frame while the crew does its thing: letterbox on tall screens, pillarbox on ultra-wide ones
+    const cine = this.state === 'cutscene' || this.state === 'lift', ar = innerWidth / innerHeight;
+    const wantL = cine ? Math.max(0, 0.5 - ar * 9 / 16 / 2) : 0, wantP = cine ? Math.max(0, 0.5 - 16 / 9 / ar / 2) : 0;
+    const kk = Math.min(1, dt * 4);
+    this.pillar += (wantP - this.pillar) * kk; this.lbox = (this.lbox || 0) + (wantL - (this.lbox || 0)) * kk;
     g.post.u.pillar.value = this.pillar < 0.002 ? 0 : this.pillar;
+    g.post.u.letterbox.value = this.lbox < 0.002 ? 0 : this.lbox;
     if (this.state === 'closed') return;
     this.t += dt;
     const s = this.state;

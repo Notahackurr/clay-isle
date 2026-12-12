@@ -100,7 +100,10 @@ class CameraRig {
       c.translateX(Math.sin(t * 2.3) * s * 0.12); c.translateY(Math.sin(t * 1.9) * s * 0.1);
       this.trauma = Math.max(0, this.trauma - dt * 1.4);
     }
-    if (Math.abs(c.fov - this.fov) > 0.01) { c.fov = this.fov; c.updateProjectionMatrix(); }
+    // keep the shot's framing inside a letterboxed (16:9) window on tall screens
+    const lb = this.g.post?.u.letterbox.value || 0;
+    const f = lb > 0 ? 2 * Math.atan(Math.tan(this.fov * RAD / 2) / Math.max(0.2, 1 - 2 * lb)) / RAD : this.fov;
+    if (Math.abs(c.fov - f) > 0.01) { c.fov = f; c.updateProjectionMatrix(); }
   }
 }
 

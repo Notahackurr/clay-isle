@@ -166,10 +166,10 @@ export class Items {
   prompt() { return this.nearShrine() ? 'Exchange Post: trade and craft' : null; }
   interact() { if (!this.nearShrine()) return false; this.openShop(); return true; }
   openShop() {
-    this.shopOpen = true; this.g.mode = 'shop'; this.g.controls.capture(false); this.sel = 0; this.tab = this.tab || 0; this._shop(); this.shopEl.style.display = 'flex';
+    this.shopOpen = true; this.g.mode = 'shop'; this.g.controls.capture(false); this.sel = 0; this.tab = this.tab || 0; this._shop(); this.shopEl.style.display = 'flex'; document.body.classList.add('bagopen'); this.g.pip?.hush?.();
     this.g.audio.play('ok', 0.6);
   }
-  closeShop() { this.shopOpen = false; this.shopEl.style.display = 'none'; this.g.mode = 'play'; if (!this.g.touch) this.g.renderer.domElement.requestPointerLock?.(); }
+  closeShop() { this.shopOpen = false; this.shopEl.style.display = 'none'; document.body.classList.remove('bagopen'); this.g.mode = 'play'; if (!this.g.touch) this.g.renderer.domElement.requestPointerLock?.(); }
   _list() { return this.tab === 1 ? RECIPES : SHOP; }
   act(i) {
     if (this.tab !== 1) return this.buy(i);

@@ -456,10 +456,10 @@ export class Survival {
   }
   openBag() {
     const g = this.g; if (g.mode !== 'play') return;
-    this.bagOpen = true; g.mode = 'bag'; this._openF = g.frames; g.controls.capture(false); this.sel = 0; this._bagRender(); this.bagEl.style.display = 'flex';
+    this.bagOpen = true; g.mode = 'bag'; this._openF = g.frames; g.controls.capture(false); this.sel = 0; this._bagRender(); this.bagEl.style.display = 'flex'; document.body.classList.add('bagopen'); this.g.pip?.hush?.();
     g.audio.play('ok', 0.5);
   }
-  closeBag() { const g = this.g; this.bagOpen = false; this.bagEl.style.display = 'none'; g.mode = 'play'; if (!g.touch) g.renderer.domElement.requestPointerLock?.(); }
+  closeBag() { const g = this.g; this.bagOpen = false; this.bagEl.style.display = 'none'; document.body.classList.remove('bagopen'); g.mode = 'play'; if (!g.touch) g.renderer.domElement.requestPointerLock?.(); }
   bagInput(inp) {
     const n = this._rows().length;
     if (inp.pressed.has('up')) { this.sel = (this.sel + n - 1) % Math.max(1, n); this._bagRender(); }

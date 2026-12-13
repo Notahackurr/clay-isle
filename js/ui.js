@@ -313,6 +313,21 @@ export class Audio {
       o.connect(g); g.connect(out); o.start(t); o.stop(t + 0.13);
     });
   }
+  // menu blips: short soft tones, like keys on a toy xylophone
+  ui(kind) {
+    if (!this.ready || this.muted) return;
+    const c = this.ctx, notes = { move: [[1320, 0, 0.05]], tick: [[1760, 0, 0.03]], ok: [[988, 0, 0.06], [1480, 0.06, 0.09]], back: [[1175, 0, 0.05], [784, 0.05, 0.08]],
+      open: [[784, 0, 0.06], [1175, 0.05, 0.06], [1568, 0.1, 0.1]], start: [[659, 0, 0.08], [988, 0.08, 0.08], [1319, 0.16, 0.08], [1976, 0.24, 0.22]] }[kind];
+    if (!notes) return;
+    const out = c.createGain(); out.gain.value = 0.16 * this.vol.sfx; out.connect(this.master);
+    for (const [f, dt, d] of notes) {
+      const t = c.currentTime + 0.01 + dt, o = c.createOscillator(), o2 = c.createOscillator(), g = c.createGain();
+      o.type = 'sine'; o2.type = 'triangle'; o.frequency.value = f; o2.frequency.value = f * 2;
+      const g2 = c.createGain(); g2.gain.value = 0.18; o2.connect(g2); g2.connect(g);
+      g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(1, t + 0.006); g.gain.exponentialRampToValueAtTime(0.008, t + d + 0.12);
+      o.connect(g); g.connect(out); o.start(t); o2.start(t); o.stop(t + d + 0.14); o2.stop(t + d + 0.14);
+    }
+  }
   setMuted(m) { this.muted = m; if (this.master) this.master.gain.value = m ? 0 : 1; }
   update(dt, music, nightK) {
     if (!this.ready) return;
@@ -331,7 +346,12 @@ export class HUD {
   constructor(game, minimapImg) {
     this.g = game; this.t = 0; this.dbgOn = false;
     this.hearts = $('hearts'); this.hpShown = null; this.pulse = 0;
-    this.stam = $('stam'); this.stamFill = $('stam-fill'); this.stamK = 1;
+    this.stam = $('stam'); this.stamFill = $('stam-fill'); this.stamK = 1; this.stamVis = 0;
+    // stamina: a little wheel that floats beside the deer while it drains, then tucks itself away
+    this.wheel = document.createElement('div'); this.wheel.id = 'stamwheel';
+    this.wheel.innerHTML = '<svg viewBox="0 0 48 48"><circle class="bg" cx="24" cy="24" r="18"/><circle class="fg" cx="24" cy="24" r="18" pathLength="100"/><path class="tk" d="M24 3v6" transform="rotate(126 24 24)"/></svg>';
+    $('hud').appendChild(this.wheel); this.wheelFg = this.wheel.querySelector('.fg');
+    this.hotbar = null; this.hbIdle = 0; this._hbKey = '';
     this.relicEls = {};
     for (const [key, icon] of C.RELICS) {
       const im = document.createElement('img'); im.src = `data/${icon}.png`; im.className = 'relic';
@@ -342,7 +362,6 @@ export class HUD {
     this.cross = $('cross'); this.reticle = $('reticle'); this.vig = $('hurtvig'); this.clock = $('clock'); this.dbg = $('debug');
     this.map = $('minimap'); this.mctx = this.map.getContext('2d'); this.mapImg = minimapImg;
     this.bannerT = 0; this.bannerDur = 0; this.hurtK = 0;
-    this.screen = $('screen');
     this.mkRoot = $('markers'); this.mkPool = []; this._mv = null;
     this.digbar = $('digbar'); this.digFill = this.digbar.firstElementChild;
     const tp = $('tpout'); tp.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); game.teleportOut(); });
@@ -370,18 +389,13 @@ export class HUD {
     });
   }
   banner(title, sub = '', dur = 2.5, small = false) {
+    if (title && title !== this.bTitle.textContent || this.bannerT > this.bannerDur) { this.banners.classList.remove('reveal'); void this.banners.offsetWidth; this.banners.classList.add('reveal'); }
     this.bTitle.textContent = title; this.bSub.textContent = sub;
     this.banners.classList.toggle('small', small || !title);
     this.bannerT = 0; this.bannerDur = dur;
   }
   relicGet(key) { const el = this.relicEls[key]; el.classList.add('got', 'pop'); setTimeout(() => el.classList.remove('pop'), 900); }
   hurt(k = 1) { this.hurtK = Math.max(this.hurtK, k); }
-  showScreen(kind, title, sub, body, hint) {
-    const s = this.screen;
-    s.className = 'screen ' + kind; s.style.display = 'flex';
-    $('s-title').textContent = title; $('s-sub').textContent = sub; $('s-body').textContent = body; $('s-hint').textContent = hint;
-  }
-  hideScreen() { this.screen.style.display = 'none'; }
   update(dt) {
     const g = this.g, p = g.player;
     this.t += dt;
@@ -394,9 +408,14 @@ export class HUD {
       this.maxShown = p.maxHp;
       if (this.hpShown != null && hp < this.hpShown && p.inv > 0) this.pulse = 1;
       this.hpShown = hp;
+      const prev = this._hv || [], now = [];
       let h = '';
-      for (let i = 0; i < p.maxHp / 2; i++) { const v = Math.ceil(clamp(hp - i * 2, 0, 2)); h += `<i class="heart h${v}"></i>`; }
-      this.hearts.innerHTML = h;
+      for (let i = 0; i < p.maxHp / 2; i++) {
+        const v = Math.ceil(clamp(hp - i * 2, 0, 2)); now.push(v);
+        const fx = prev[i] == null ? '' : v > prev[i] ? ' pop' : v < prev[i] ? ' hit' : '';
+        h += `<i class="heart h${v}${fx}"></i>`;
+      }
+      this._hv = now; this.hearts.innerHTML = h;
     }
     this.pulse = Math.max(0, this.pulse - dt * 3);
     this.hearts.style.transform = `scale(${1 + 0.12 * this.pulse})`;
@@ -405,9 +424,24 @@ export class HUD {
     const k = p.stamina / C.PLAYER.stamina;
     document.body.classList.toggle('shop', g.mode === 'shop');
     this.stamK += (k - this.stamK) * Math.min(1, dt * 12);
-    this.stamFill.style.width = (this.stamK * 100).toFixed(1) + '%';
-    this.stam.classList.toggle('tired', p.staminaLock > 0 || !!p.exhausted);
-    this.stam.style.opacity = k < 0.995 || p.exhausted ? 1 : 0.35;
+    const tired = p.staminaLock > 0 || !!p.exhausted;
+    this.stamVis = k < 0.995 || tired ? 1 : Math.max(0, this.stamVis - dt * 1.6);
+    const sp = playing && this.stamVis > 0.01 ? g.project({ x: p.pos.x, y: p.pos.y, z: p.pos.z + 1.2 }) : null;
+    if (sp) {
+      this.wheel.style.display = 'block';
+      this.wheel.style.transform = `translate(${(sp[0] + Math.min(120, 0.1 * innerHeight)).toFixed(0)}px, ${sp[1].toFixed(0)}px) translate(-50%, -50%) scale(${(0.7 + 0.3 * Math.min(1, this.stamVis * 3)).toFixed(3)})`;
+      this.wheel.style.opacity = Math.min(1, this.stamVis * 2).toFixed(2);
+      this.wheelFg.style.strokeDashoffset = (100 - this.stamK * 100).toFixed(1);
+      this.wheel.classList.toggle('tired', tired); this.wheel.classList.toggle('low', !tired && k < 0.25);
+    } else this.wheel.style.display = 'none';
+    // weapon bar: steps back once you've stopped fiddling with it
+    if (!this.hotbar) this.hotbar = $('hotbar');
+    if (this.hotbar && !g.touch) {
+      const key = JSON.stringify(g.items?.s?.equip) + (g.items?.slot ?? '') + (p.aiming ? 'a' : '');
+      if (key !== this._hbKey) { this._hbKey = key; this.hbIdle = 0; }
+      this.hbIdle += dt;
+      this.hotbar.classList.toggle('idle', this.hbIdle > 4 && playing);
+    }
     g.survival?.hud(dt);
     // objective / timer / clock
     // the top-of-screen objective line is retired: Pip explains things when called
@@ -419,7 +453,7 @@ export class HUD {
     this.bannerT += dt;
     const bk = this.bannerT < this.bannerDur ? ss(0, 0.25, this.bannerT) * (1 - ss(this.bannerDur - 0.4, this.bannerDur, this.bannerT)) : 0;
     this.banners.style.opacity = bk;
-    this.banners.style.transform = `translate(-50%, ${(1 - bk) * -12}px)`;
+    this.banners.style.transform = `translate(-50%, ${(1 - bk) * -8}px)`;
     // boss bar
     const b = g.boss;
     const showBoss = b && b.active && g.bossState === 'fight';
@@ -434,7 +468,7 @@ export class HUD {
     // prompt / interact button
     const pr = playing ? g.currentPrompt() : null;
     this.prompt.style.display = pr && !g.touch ? 'block' : 'none';
-    if (pr) this.prompt.textContent = 'E  –  ' + pr;
+    if (pr && pr !== this._pr) { this._pr = pr; this.prompt.innerHTML = `<kbd>E</kbd><span>${pr}</span>`; }
     if (this.interactBtn) { this.interactBtn.classList.toggle('show', !!pr); if (pr) this.interactBtn.dataset.label = pr.split(' ')[0].toUpperCase(); }
     if (g.touch) {
       const sw = p.state === 'swim' || p.state === 'climb';

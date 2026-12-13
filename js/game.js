@@ -5,6 +5,7 @@ import { Ocean } from './ocean.js';
 import { Items } from './items.js';
 import { Survival } from './survival.js';
 import { Sidekick } from './sidekick.js';
+import { Menu } from './menu.js';
 import { Maze, Chasm } from './regions.js';
 import { Foe } from './foes.js';
 import { patchChunks, setWeaveTexture, Post, Atmosphere } from './look.js';
@@ -44,7 +45,7 @@ class CameraRig {
     }
     const aiming = p.aiming, sens = aiming ? 0.55 : 1, swim = p.state === 'swim' || p.state === 'climb';
     this.yaw -= inp.look_dx * sens;
-    this.pitch = clamp(this.pitch - inp.look_dy * sens, swim ? -75 : -62, swim ? 70 : 38);
+    this.pitch = clamp(this.pitch - inp.look_dy * sens * (this.g.invertY ? -1 : 1), swim ? -75 : -62, swim ? 70 : 38);
     this.aimK = damp(this.aimK, aiming ? 1 : 0, 10, dt);
     const tgt = p.lockTarget;
     this.lockK = damp(this.lockK, tgt ? 1 : 0, 6, dt);
@@ -189,11 +190,13 @@ export class Game {
     this.extraction = new Extraction(this);
     this._roamers();
     this.hud = new HUD(this, mm);
+    this.menu = new Menu(this);
     this.player.weapons(false);
     this._resize(); addEventListener('resize', () => this._resize());
     document.addEventListener('visibilitychange', () => { if (document.hidden && this.mode === 'play') this.pause(true); });
-    document.getElementById('screen').addEventListener('click', () => this._screenTap());
-    document.getElementById('screen').addEventListener('touchend', (e) => { e.preventDefault(); this._screenTap(); });
+    // a tap on the backdrop starts or resumes; taps on the menu panel belong to its buttons
+    document.getElementById('screen').addEventListener('click', (e) => { if (!e.target.closest('.panel')) this._screenTap(); });
+    document.getElementById('screen').addEventListener('touchend', (e) => { if (e.target.closest('.panel')) return; e.preventDefault(); this._screenTap(); });
     progress(0.95, 'warming up');
     // compile shaders up front so the first seconds don't hitch
     this.ocean.update(0);
@@ -223,19 +226,12 @@ export class Game {
     this.audio.unlock();
     if (this.mode === 'title') this.start();
     else if (this.mode === 'pause') this.pause(false);
-    else if (this.mode === 'win') location.reload();
   }
 
   // ================================================================ modes
-  title() {
-    this.mode = 'title';
-    const body = this.touch
-      ? 'Five relics. Three trials, the pit, the golem. Then hold the summit for extraction.\n\nLeft thumb: move (push to the edge to sprint)  ·  Right thumb: drag to look, tap to slash\nSLASH x3 combo  ·  JUMP then SLASH: ground slam  ·  AIM then SLASH fires  ·  slots 1-3 pick blade / ranged / shovel\nSwimming: look and push to steer, JUMP rises, DOWN dives'
-      : 'Five relics. Three trials, the pit, the golem. Then hold the summit for extraction.\n\nWASD move  ·  Mouse look  ·  Space jump  ·  Shift sprint  ·  Ctrl roll  ·  1/2/3 or wheel: blade / ranged / shovel\nClick slash (x3 combo)  ·  Jump + click: ground slam  ·  Right click aim  ·  R quick shot  ·  Q lock  ·  E interact\nSwimming: mouse + W steer in 3D  ·  Space rise  ·  Ctrl / C / X dive\nI bag  ·  H eat  ·  T teleport out of caves and chasms  ·  Eat to keep your hearts full; watch your air and your lamp';
-    this.hud.showScreen('title', 'Clay Isle', '', body, this.touch ? 'Tap to begin' : 'Click or press Enter');
-  }
+  title() { this.mode = 'title'; this.menu.title(); }
   start() {
-    this.hud.hideScreen();
+    this.menu.hide(); this.audio.ui?.('start');
     this.mode = 'play';
     const p = this.player, s = C.SITES.spawn;
     p.teleport(s.x, s.y - 2, 180);
@@ -247,19 +243,16 @@ export class Game {
   }
   pause(on) {
     if (on && this.mode === 'play') {
-      this.mode = 'pause'; this.controls.capture(false);
-      this.hud.showScreen('pause', 'Paused', `${this.relics.length} / 5 relics  ·  ${this._fmt(this.playTime)}`,
-        this.touch ? 'Left thumb move · right thumb look/slash · buttons on the right · JUMP rises / DOWN dives in water' : 'WASD move · mouse look · Space jump · Shift sprint · Ctrl roll · 1/2/3 slots\nClick slash · Jump + click slam · Right click aim · R quick shot · Q lock · E interact\nSwim: look + W steer · Space rise · Ctrl/C/X dive\nI bag · H eat · T teleport out',
-        this.touch ? 'Tap to resume' : 'Click or Esc to resume');
+      this.mode = 'pause'; this.controls.capture(false); this.audio.pipStop?.(); this.audio.ui?.('open');
+      this.menu.pause();
     } else if (!on && this.mode === 'pause') {
-      this.mode = 'play'; this.hud.hideScreen();
+      this.mode = 'play'; this.menu.hide(); this.audio.ui?.('back');
       if (!this.touch) this.renderer.domElement.requestPointerLock?.();
     }
   }
   win() {
     this.mode = 'win'; this.controls.capture(false); this.audio.play('chime', 1);
-    this.hud.showScreen('win', 'Extracted', 'Five of five relics.',
-      `Time  ${this._fmt(this.playTime)}\nFalls  ${this.player.deaths}\nKills  ${this.kills}`, 'Tap to play again');
+    this.menu.win([['Time', this._fmt(this.playTime)], ['Falls', this.player.deaths], ['Foes felled', this.kills], ['Gems', this.items.s.gems]]);
   }
   _fmt(t) { return `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`; }
 
@@ -273,8 +266,8 @@ export class Game {
     CLOCK.begin(dt);
     const inp = this.controls.poll(dt);
     if (this.mode === 'title') { if (inp.pressed.has('start') || inp.pressed.has('jump') || inp.pressed.has('interact')) this.start(); }
-    else if ((this.mode === 'play' || this.mode === 'pause') && inp.pressed.has('pause')) this.pause(this.mode === 'play');
-    else if (this.mode === 'pause' && inp.pressed.has('start')) this.pause(false);
+    else if ((this.mode === 'play' || this.mode === 'pause') && inp.pressed.has('pause')) { if (!(this.mode === 'pause' && this.menu.back())) this.pause(this.mode === 'play'); }
+    else if (this.mode === 'pause' || this.mode === 'win') this.menu.pad(inp);
     else if (this.mode === 'play' && inp.pressed.has('tpout')) { if (this.region) this.teleportOut(); else if (!this.controls.keys.has('KeyT')) this.survival.openBag(); }
     else if (this.mode === 'play' && inp.pressed.has('bag')) this.survival.openBag();
     else if (this.mode === 'play' && inp.pressed.has('eat')) this.survival.quickEat();

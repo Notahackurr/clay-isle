@@ -330,7 +330,7 @@ export class Post {
     this.mBlur = mk(BLUR_FS, { src: { value: null }, dir: { value: new THREE.Vector2() } });
     this.u = {
       tex: { value: null }, bloom1: { value: null }, bloom2: { value: null }, depth_tex: { value: null },
-      bloom_k: { value: 0.8 }, grain_k: { value: 0.032 }, vignette_k: { value: 0.9 }, letterbox: { value: 0 }, pillar: { value: 0 }, fade: { value: 0 }, flash: { value: 0 },
+      bloom_k: { value: 0.8 }, grain_k: { value: 0.012 }, vignette_k: { value: 0.6 }, letterbox: { value: 0 }, pillar: { value: 0 }, fade: { value: 0 }, flash: { value: 0 },
       grade: { value: new THREE.Vector3(1, 1, 1) }, sat_k: { value: 1.08 }, split_k: { value: 0.45 }, contrast_k: { value: 0.32 },
       env_time: { value: 0 }, texel: { value: new THREE.Vector2() }, ink_k: { value: 0.55 }, cam_near: { value: 0.15 }, cam_far: { value: 1200 }, trip: { value: 0 },
     };
@@ -371,9 +371,9 @@ const KEYS = [
   [0.00, [0.012, 0.010, 0.060], [0.050, 0.045, 0.140], [0.30, 0.42, 0.95], [0.085, 0.080, 0.220], 0.0040],
   [0.18, [0.020, 0.016, 0.090], [0.120, 0.070, 0.200], [0.32, 0.40, 0.90], [0.105, 0.090, 0.240], 0.0046],
   [0.235, [0.14, 0.16, 0.42], [1.25, 0.62, 0.48], [2.40, 1.35, 0.80], [0.34, 0.27, 0.42], 0.0060],
-  [0.30, [0.13, 0.27, 0.62], [0.78, 0.74, 0.70], [3.40, 2.75, 1.85], [0.32, 0.37, 0.48], 0.0030],
-  [0.50, [0.11, 0.29, 0.70], [0.62, 0.76, 0.88], [3.50, 3.15, 2.60], [0.34, 0.41, 0.53], 0.0018],
-  [0.64, [0.13, 0.28, 0.64], [0.86, 0.78, 0.66], [3.70, 2.85, 1.70], [0.35, 0.37, 0.45], 0.0026],
+  [0.30, [0.10, 0.28, 0.68], [0.68, 0.80, 0.94], [3.50, 2.95, 2.10], [0.33, 0.39, 0.52], 0.0021],
+  [0.50, [0.08, 0.27, 0.74], [0.60, 0.78, 0.95], [3.60, 3.25, 2.70], [0.34, 0.42, 0.56], 0.0014],
+  [0.64, [0.11, 0.28, 0.68], [0.80, 0.80, 0.78], [3.70, 2.90, 1.80], [0.35, 0.38, 0.48], 0.0020],
   [0.72, [0.17, 0.22, 0.50], [1.30, 0.74, 0.38], [3.90, 2.20, 0.85], [0.34, 0.28, 0.32], 0.0032],
   [0.77, [0.10, 0.07, 0.28], [1.05, 0.40, 0.30], [2.60, 1.10, 0.55], [0.20, 0.15, 0.28], 0.0040],
   [0.83, [0.030, 0.020, 0.120], [0.22, 0.09, 0.24], [0.34, 0.40, 0.95], [0.12, 0.09, 0.27], 0.0046],
@@ -552,7 +552,8 @@ export class Atmosphere {
     U.zenith.value.set(...zen); U.horizon.value.set(...hor); U.ground.value.set(hor[0] * 0.55, hor[1] * 0.5, hor[2] * 0.45);
     U.sun_dir.value.copy(sunDir); U.sun_col.value.set(sunc[0] * (1 - nk) * 0.6 + 0.02, sunc[1] * (1 - nk) * 0.6 + 0.02, sunc[2] * (1 - nk) * 0.6 + 0.03);
     U.moon_dir.value.copy(moonDir); U.star_k.value = nk * (1 - mb * 0.6) * lit; U.aurora_k.value = mp;
-    U.storm_k.value = (1 - nk * 0.6) * (1 - mp * 0.8) * 0.85; U.sky_time.value = CLOCK.t; U.env_time.value = CLOCK.envTime; WIND_T.value = CLOCK.envTime;
+    const fair = ss(0.27, 0.34, t) * (1 - ss(0.66, 0.74, t));
+    U.storm_k.value = (1 - nk * 0.6) * (1 - mp * 0.8) * 0.85 * (1 - 0.7 * fair); U.sky_time.value = CLOCK.t; U.env_time.value = CLOCK.envTime; WIND_T.value = CLOCK.envTime;
     const wu = this.waterU;
     wu.sun_dir.value.copy(lightDir); wu.sun_col.value.set(sunc[0] * fade, sunc[1] * fade, sunc[2] * fade);
     wu.ambient.value.set(...amb); wu.sky_col.value.set(...lerpCol(hor, zen, 0.35)); wu.fog_col.value.set(...fcol);

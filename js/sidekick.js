@@ -59,7 +59,7 @@ export class Sidekick {
   constructor(game) {
     this.g = game;
     this.F = buildFrog(game.W);
-    this.F.root.scale.setScalar(1.35);
+    this.F.root.scale.setScalar(1.12);
     this.pos = V(0, 70, 4); this.vel = V(); this.t = 0; this.yaw = 0; this.blinkT = 2;
     this.talk = null; this.queue = []; this.fresh = false; this.key = ''; this.chirpCd = 8; this.loopT = 0; this.tipI = 0;
     this._dom();
@@ -181,7 +181,7 @@ export class Sidekick {
     F.root.visible = !hidden;
     if (this._introT != null && (this._introT -= dt) <= 0) {
       this._introT = null;
-      this._say(['Ribbit! Hi, I\'m Pip!', 'Five relics are hidden on this island. Follow the glowing trails.', `Lost? ${g.touch ? 'Tap my face up top' : 'Press V'} and I'll tell you what to do.`], false);
+      this._say(['Ribbit! Hi, I\'m Pip!', 'Five relics are hidden on this island. Follow the glowing trails.', g.touch ? 'Left thumb moves, right thumb looks. Tap to slash!' : 'WASD to move, Space to jump, click to slash. Esc shows every control.', `Lost? ${g.touch ? 'Tap my face up top' : 'Press V'} and I'll tell you what to do.`], false);
     }
     // typing and auto-advance
     const T = this.talk;
@@ -201,6 +201,7 @@ export class Sidekick {
     if (this.talk && !this.talk.quip) tgt = cam.clone().addScaledVector(fwd, 3.6).addScaledVector(right, -1.45).add(V(0, 0, -0.2));
     else tgt = p.pos.clone().addScaledVector(right, 1.3).add(V(0, 0, 1.8 + 0.15 * Math.sin(this.t * 2.1))).addScaledVector(fwd, -0.3);
     tgt.x += Math.sin(this.t * 0.9) * 0.25; tgt.y += Math.cos(this.t * 0.7) * 0.25;
+    if (!this.talk || this.talk.quip) { const toC = tgt.clone().sub(cam), dc = toC.length(); if (dc < 2.8) tgt.addScaledVector(toC.normalize(), 2.8 - dc); }   // never hog the lens
     if (this.pos.distanceTo(p.pos) > 30) this.pos.copy(tgt);
     const k = this.talk && !this.talk.quip ? 30 : 16;
     this.vel.addScaledVector(tgt.clone().sub(this.pos), k * dt).multiplyScalar(Math.exp(-dt * 7));

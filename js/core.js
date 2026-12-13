@@ -34,7 +34,7 @@ export const C = {
   },
   MUDLING: { hp: 2.25, big_hp: 6, speed: 2.5, lunge: 9, sight: 16, dmg: 1, big_dmg: 2, height: 1.0 },
   GOLEM: { hp: 82.5, height: 7.2, core_time: 2.8, core_mult: 3 },
-  DAY_LENGTH: 420, START_TIME: 0.30,
+  DAY_LENGTH: 420, START_TIME: 0.37,
   CHAR_FPS: 24, ENV_FPS: 18,
   ENEMY_DMG: 0.75,   // enemies hit 25% softer
 };

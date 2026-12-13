@@ -537,7 +537,6 @@ body.touch [data-btn=lock] { --x: 318px; --y: 122px; --s: 58px; }
 <script type="module">
 import { Game } from './js/game.js';
 import { clothCSS } from './js/look.js';
-document.documentElement.style.setProperty('--cloth', `url(${clothCSS()})`);
 const bar = document.getElementById('load-bar'), msg = document.getElementById('load-msg');
 const words = { island: 'Loading terrain', models: 'Loading models', building: 'Building the island', 'warming up': 'Compiling shaders', ready: 'Ready' };
 const opts = Object.fromEntries(new URLSearchParams(location.search));
@@ -548,6 +547,7 @@ try {
   const gl = document.createElement('canvas').getContext('webgl2');
   if (!gl) throw new Error('This game needs WebGL 2.');
   await game.boot((k, w) => { bar.style.width = (k * 100).toFixed(0) + '%'; msg.textContent = words[w] || w; });
+  document.documentElement.style.setProperty('--cloth', `url(${clothCSS()})`);
   const L = document.getElementById('load'); L.style.opacity = 0; setTimeout(() => L.remove(), 700);
 } catch (e) {
   console.error(e);

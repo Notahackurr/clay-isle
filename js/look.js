@@ -115,7 +115,7 @@ function clothTexture() {
   for (let k = 0; k < N * N; k++) { rgba[k * 4] = px[k]; rgba[k * 4 + 1] = relief[k]; rgba[k * 4 + 2] = px[k]; rgba[k * 4 + 3] = 255; }
   const t = new THREE.DataTexture(rgba, N, N, THREE.RGBAFormat);
   t.wrapS = t.wrapT = THREE.RepeatWrapping; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter;
-  t.generateMipmaps = true; t.anisotropy = 8; t.needsUpdate = true;
+  t.generateMipmaps = true; t.anisotropy = 2; t.needsUpdate = true;
   return t;
 }
 // the same cloth as a CSS image, so the menus are made of the same stuff as the world
@@ -152,12 +152,10 @@ export function toonify(mat, { weave = WEAVE_K, scale = TILE_FREQ, fade = true, 
 		float th = fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) );
 		if ( smoothstep( nearFade * 0.35, nearFade, length( vViewPosition ) ) < th ) discard;
 	}
-	${useWeave ? `{
-		vec3 wp = vWeavePos * weaveScale;
-		vec3 ww = pow( abs( vWeaveNrm ) / max( length( vWeaveNrm ), 1e-4 ), vec3( 4.0 ) );
-		ww /= max( ww.x + ww.y + ww.z, 1e-4 );
-		vec2 cx = texture2D( weaveTex, wp.yz ).rg, cy = texture2D( weaveTex, wp.xz ).rg, cz = texture2D( weaveTex, wp.xy ).rg;
-		vec2 wv = cx * ww.x + cy * ww.y + cz * ww.z;
+	${useWeave ? `{   // one cloth fetch, projected along the surface's dominant axis (cheap enough for every fragment)
+		vec3 wp = vWeavePos * weaveScale, an = abs( vWeaveNrm );
+		vec2 uv = an.x > an.y && an.x > an.z ? wp.yz : ( an.y > an.z ? wp.xz : wp.xy );
+		vec2 wv = texture2D( weaveTex, uv ).rg;
 		clothH = wv.y;
 		diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * ( 2.0 * wv.x ), weaveK );
 	}` : ''}
@@ -169,15 +167,7 @@ export function toonify(mat, { weave = WEAVE_K, scale = TILE_FREQ, fade = true, 
 	            + 0.6 * pow(1.0 - abs(sin(w.x * 3.1 - windT * 1.3 + 1.7) * sin(w.y * 2.7 + windT)), 9.0);
 	    diffuseColor.rgb *= 1.0 + ${caustic.toFixed(2)} * c * exp(-dz / 16.0) * smoothstep(0.05, 0.8, dz);
 	  } }` : ''}`).replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n\ttotalEmissiveRadiance *= csc.rgb;')
-      .replace('#include <normal_fragment_maps>', useWeave ? `#include <normal_fragment_maps>
-	{   // yarn and thread relief: raised fibres catch the light, so the cloth reads as stuff, not a print
-		vec3 sp = -vViewPosition, sx = dFdx( sp ), sy = dFdy( sp );
-		float hh = clothH * 0.012;
-		vec3 r1 = cross( sy, normal ), r2 = cross( normal, sx );
-		float det = dot( sx, r1 );
-		vec3 grad = sign( det ) * ( dFdx( hh ) * r1 + dFdy( hh ) * r2 );
-		normal = normalize( abs( det ) * normal - grad );
-	}` : '#include <normal_fragment_maps>');
+;
   };
   mat.customProgramCacheKey = () => (useWeave ? 'weave' : 'plain') + (fade ? 'f' : '') + (sway ? 's' + sway : '') + (caustic ? 'c' : '');
   if (mat.opacity < 1 || mat.transparent) mat.transparent = true;

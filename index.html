@@ -490,7 +490,17 @@ body.touch [data-btn=lock] { --x: 318px; --y: 122px; --s: 58px; }
 #bag .sub span { margin: 0 8px; white-space: nowrap; }
 #bag .sub .gem, #shop .sub .gem, .row em .gem { width: 11px; height: 11px; border-width: 2px; vertical-align: -1px; margin-left: 3px; }
 </style>
-<script type="importmap">{ "imports": { "three": "./js/three.module.js" } }</script>
+<script>
+// startup guard: show any failure on the loading screen instead of hanging silently
+(function () {
+  var shown = false;
+  function say(m) { var e = document.getElementById('load-msg'); if (e && document.getElementById('load')) { e.className = 'err'; e.textContent = m; shown = true; } }
+  addEventListener('error', function (e) { say('Could not start: ' + (e.message || (e.target && e.target.src) || 'a file failed to load') + '. Try a hard refresh.'); }, true);
+  addEventListener('unhandledrejection', function (e) { say('Could not start: ' + (e.reason && e.reason.message || e.reason) + '. Try a hard refresh.'); });
+  setTimeout(function () { if (!shown && document.getElementById('load') && !window.game) say('Still not started. A stale cached file is the usual cause: hard refresh (Shift+Reload).'); }, 20000);
+})();
+</script>
+<script type="importmap">{"imports": {"three": "./js/three.module.js?v=1797126499", "./js/BufferGeometryUtils.js": "./js/BufferGeometryUtils.js?v=1797126499", "./js/GLTFLoader.js": "./js/GLTFLoader.js?v=1797126499", "./js/SkeletonUtils.js": "./js/SkeletonUtils.js?v=1797126499", "./js/assets.js": "./js/assets.js?v=1797126499", "./js/core.js": "./js/core.js?v=1797126499", "./js/entities.js": "./js/entities.js?v=1797126499", "./js/foes.js": "./js/foes.js?v=1797126499", "./js/fx.js": "./js/fx.js?v=1797126499", "./js/game.js": "./js/game.js?v=1797126499", "./js/items.js": "./js/items.js?v=1797126499", "./js/look.js": "./js/look.js?v=1797126499", "./js/menu.js": "./js/menu.js?v=1797126499", "./js/meshopt_decoder.module.js": "./js/meshopt_decoder.module.js?v=1797126499", "./js/ocean.js": "./js/ocean.js?v=1797126499", "./js/regions.js": "./js/regions.js?v=1797126499", "./js/rig.js": "./js/rig.js?v=1797126499", "./js/sidekick.js": "./js/sidekick.js?v=1797126499", "./js/survival.js": "./js/survival.js?v=1797126499", "./js/three.module.js": "./js/three.module.js?v=1797126499", "./js/trials.js": "./js/trials.js?v=1797126499", "./js/ui.js": "./js/ui.js?v=1797126499", "./js/world.js": "./js/world.js?v=1797126499"}}</script>
 </head>
 <body>
 <canvas id="c"></canvas>

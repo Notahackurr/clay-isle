@@ -304,11 +304,16 @@ export class Ocean {
       const x = c.x + Math.cos(a) * 3.6, y = c.y + Math.sin(a) * 3.6;
       c.cols.push(k % 2 ? g.world.col.add(x, y, 0.42 * s, 'searock', 2.5 * s, 0, c.z - 0.3) : g.world.col.add(x, y, Math.min(0.8 * s, 2.3), 'searock', 1.4 * s, 2, c.z - 0.3));
     }
+    // sit the glow on top of the bumpy sea floor (the centre sample alone left it buried)
+    let top = g.ground(c.x, c.y, c.z + 6);
+    for (let k = 0; k < 12; k++) { const a = k / 12 * Math.PI * 2; top = Math.max(top, g.ground(c.x + Math.cos(a) * 2.6, c.y + Math.sin(a) * 2.6, c.z + 6)); }
+    const lift = Math.max(0, Math.min(3, top - c.z)) + 0.12;
     const portal = fxMesh(ringGeo(0, 2.3, 40), [0.2, 1.2, 1.6, 0.85], 0.8, root);
-    portal.position.z = 0.15;
+    portal.position.z = lift;
     const ring = fxMesh(ringGeo(2.0, 2.6, 48), [0.5, 2.6, 2.8, 1], 0.5, root);
-    ring.position.z = 0.2;
-    const beam = fxMesh(tubeGeo(1.4, 2.4, Math.max(4, C.WATER_Z - c.z), 24), [0.35, 1.2, 1.4, 0.22], 0.7, root);
+    ring.position.z = lift + 0.05;
+    const beam = fxMesh(tubeGeo(1.0, 1.6, Math.max(4, C.WATER_Z - c.z - lift), 24), [0.3, 1.0, 1.2, 0.12], 0.9, root);
+    beam.position.z = lift;
     const cr = A.make('crystal', root, [0, 3.9, 0], 0, 1.3);
     root.userData = { portal, ring, beam };
     this.root.add(root);
@@ -327,7 +332,9 @@ export class Ocean {
     for (const c of this.caves.values()) {
       const u = c.mesh.userData, k = 0.75 + 0.25 * Math.sin(t * 2 + c.i);
       u.portal.material.uniforms.cs.value.set(k, k, k, 1); u.ring.rotation.z = t * 0.6;
-      u.beam.visible = !this.g.region;
+      // the light column fades away as you swim into it, so it never slabs across the screen
+      const bd = Math.hypot(p.x - c.x, p.y - c.y), bk = Math.min(1, Math.max(0, (bd - 3) / 12));
+      u.beam.visible = !this.g.region && bk > 0.01; u.beam.material.uniforms.cs.value.set(bk, bk, bk, bk);
     }
   }
   // sunken sites

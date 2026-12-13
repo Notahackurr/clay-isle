@@ -337,7 +337,7 @@ export class Player {
     }
     if (this.state !== 'spin') { this.spinVis = damp(this.spinVis, this.spinVis < 180 ? 0 : 360, 12, dt); if (this.spinVis > 359) this.spinVis = 0; }
     if (this.state !== 'aim') { this.aiming = false; this.aimReady = 0; }
-    if (sprinting) { this.stamina = Math.max(0, this.stamina - P.sprint_cost * dt); if (this.stamina <= 1.5) { this.staminaLock = 0.6; this.exhausted = true; } }
+    if (sprinting) { this.stamina = Math.max(0, this.stamina - P.sprint_cost * dt); if (this.stamina <= 1.5) { this.staminaLock = 0.6; this.exhausted = true; if (this.g.controls?.sprintToggle) this.g.controls.setSprint(false); } }
     else if (this.state !== 'roll') this.stamina = Math.min(P.stamina, this.stamina + P.stamina_regen * dt * (this.state !== 'move' ? 0.6 : 1));
     this._integrate(dt, wantV, cap);
     this._visual(dt);
@@ -372,7 +372,7 @@ export class Player {
     if (lift > 0) this.vz = Math.max(this.vz, lift);
     const nearSurf = this.pos.z > ceil - 0.9 && wz < 1e3;
     if (up === 0 && nearSurf && Math.abs(w3.z) < 0.2) this.vz += (ceil - this.pos.z) * 14 * dt;   // bob at the surface
-    if (sprinting) { this.stamina = Math.max(0, this.stamina - P.sprint_cost * 0.8 * dt); if (this.stamina <= 1.5) { this.staminaLock = 0.6; this.exhausted = true; } }
+    if (sprinting) { this.stamina = Math.max(0, this.stamina - P.sprint_cost * 0.8 * dt); if (this.stamina <= 1.5) { this.staminaLock = 0.6; this.exhausted = true; if (this.g.controls?.sprintToggle) this.g.controls.setSprint(false); } }
     else this.stamina = Math.min(P.stamina, this.stamina + P.stamina_regen * 0.7 * dt);
     // underwater blade: a quick slash still works
     if (want('attack') && !this.anim.busy('melee')) {

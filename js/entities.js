@@ -343,7 +343,7 @@ export class Player {
     this._visual(dt);
   }
 
-  // ---------------------------------------------------------------- swimming: stick steers in 3D, jump rises, roll dives
+  // swimming: stick steers in 3D, jump rises, roll dives
   _startSwim() {
     this.setState('swim'); this.onGround = false; this.lockTarget = null; this.weapons(false);
     this.vz *= 0.3; this.fallTop = this.pos.z;
@@ -408,7 +408,7 @@ export class Player {
     if (!g.region) g.ocean?.nearCave?.(this.pos) && g.enterMaze(g.ocean.nearCave(this.pos));
   }
 
-  // ---------------------------------------------------------------- vines in the chasms
+  // vines in the chasms
   _startClimb(v) {
     this.vine = v; this.setState('climb'); this.vel.set(0, 0, 0); this.vz = 0; this.jbuf = 0; this.lungeT = 0;
     const hx = v.hx ?? v.x, hy = v.hy ?? v.y;

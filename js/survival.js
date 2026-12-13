@@ -5,6 +5,7 @@ import { C, CLOCK, clamp, ss, rand, lerp, waveZ, TAU } from './core.js';
 import { clayMaterial, lumpySphere } from './fx.js';
 import { ownMaterials } from './assets.js';
 import { ITEMS } from './items.js';
+const keys = (list) => list.map(([k, t]) => `<span class="keys">${k.split(' ').map((x) => `<kbd>${x}</kbd>`).join('')} ${t}</span>`).join('');
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 
@@ -45,7 +46,7 @@ const TRIP = 45, TRIP_FADE = 10;
 const O2_SEA = 50, O2_CAVE = 42;
 export const nameOf = (id) => (FOOD[id] || MATS[id] || SUPPLY[id] || ITEMS[id] || { name: id }).name;
 
-// ---------------------------------------------------------------- pickup meshes
+// pickup meshes
 const MAT = new Map();
 const mat = (col, key = col.join()) => { if (!MAT.has(key)) MAT.set(key, clayMaterial(col, 0.8)); return MAT.get(key); };
 const glowMat = (col, k) => { const key = 'g' + col.join() + k; if (!MAT.has(key)) MAT.set(key, new THREE.MeshStandardMaterial({ color: new THREE.Color(...col), emissive: new THREE.Color(col[0] * k, col[1] * k, col[2] * k), roughness: 0.4 })); return MAT.get(key); };
@@ -123,7 +124,7 @@ class Pickup {
   remove() { this.alive = false; this.obj.removeFromParent(); if (this.spot) this.spot.pk = null; }
 }
 
-// ---------------------------------------------------------------- the survival layer
+// the survival layer
 export class Survival {
   constructor(game) {
     this.g = game;
@@ -144,7 +145,7 @@ export class Survival {
   take(id, n = 1) { const b = this.s[this.bucket(id)]; b[id] = Math.max(0, (b[id] || 0) - n); if (!b[id]) delete b[id]; this.g.items.save(); }
   foodCount() { let n = 0; for (const k in this.s.food) n += this.s.food[k]; return n; }
 
-  // ---------------------------------------------------------------- food
+  // food
   eat(id) {
     const g = this.g, p = g.player, f = FOOD[id];
     if (!f || !this.count(id)) return false;
@@ -189,7 +190,7 @@ export class Survival {
   }
   gotBubble() { this.o2 = Math.min(100, this.o2 + 32); this.g.audio.play('ring', 0.35, 1.9); this.g.fx.sparkle(this.g.player.pos.clone().add(V(0, 0, 1.4)), [0.8, 0.97, 1], { n: 8, speed: 2, grav: -3 }); }
 
-  // ---------------------------------------------------------------- the pink dream
+  // the pink dream
   startTrip() {
     const fresh = this.tripT <= 0; this.tripT = TRIP;
     if (!fresh) return;
@@ -219,7 +220,7 @@ export class Survival {
     }
   }
 
-  // ---------------------------------------------------------------- breath
+  // breath
   underwater() {
     const g = this.g, p = g.player; if (!p) return false;
     const x = p.pos.x, y = p.pos.y; let w = g.waterZ(x, y);
@@ -249,7 +250,7 @@ export class Survival {
     }
   }
 
-  // ---------------------------------------------------------------- the lamp and the dark
+  // the lamp and the dark
   lampK() {
     if (this.dark) return 0;
     if (this.batt < 15 && this.g.region?.kind === 'chasm') { const t = CLOCK.envTime; return Math.sin(t * 23) + Math.sin(t * 7.1) > (this.batt / 15) * 2 - 1.2 ? 0.85 : 0.15; }
@@ -334,7 +335,7 @@ export class Survival {
     g.banner('Swallowed by the dark', lost ? `It kept ${lost} of your gems. Craft battery cells at the Exchange Post.` : 'Craft battery cells at the Exchange Post.', 4);
   }
 
-  // ---------------------------------------------------------------- spawning
+  // spawning
   _fruitSpots() {
     const g = this.g, out = [], trees = g.world.col.near(0, 0, 400).filter((c) => c[3] === 'tree');
     let k = 0;
@@ -385,7 +386,7 @@ export class Survival {
     }
   }
 
-  // ---------------------------------------------------------------- markers for the HUD
+  // markers for the HUD
   markers() {
     const out = [];
     for (const q of this.pickups) {
@@ -395,7 +396,7 @@ export class Survival {
     return out;
   }
 
-  // ---------------------------------------------------------------- per frame
+  // per frame
   update(dt) {
     const g = this.g, p = g.player;
     if (this._fadeIn > 0) { this._fadeIn -= dt; g.post.u.fade.value = Math.max(0, this._fadeIn / 1.4); }
@@ -414,7 +415,7 @@ export class Survival {
     this.pickups = this.pickups.filter((q) => q.update(dt));
   }
 
-  // ---------------------------------------------------------------- toasts
+  // toasts
   toast(text, col = [1, 1, 1]) {
     const el = document.createElement('div'); el.className = 'toast';
     el.style.setProperty('--c', `rgb(${col.map((v) => Math.round(Math.min(1, v) * 255)).join(',')})`);
@@ -423,7 +424,7 @@ export class Survival {
     setTimeout(() => el.classList.add('out'), 2200); setTimeout(() => el.remove(), 2900);
   }
 
-  // ---------------------------------------------------------------- bag (inventory)
+  // bag (inventory)
   _dom() {
     const tl = document.getElementById('tl');
     const bar = (id, cls) => { const d = document.createElement('div'); d.id = id; d.className = 'sbar ' + cls; d.innerHTML = '<i></i><b></b>'; tl.insertBefore(d, document.getElementById('relics')); return d; };
@@ -471,7 +472,7 @@ export class Survival {
   }
   _rows() {
     const it = this.g.items, s = this.s;
-    if (this.tab === 0) return Object.keys(FOOD).filter((k) => s.food[k] > 0).map((k) => ({ id: k, name: FOOD[k].name, tag: `×${s.food[k]}`, note: `+${FOOD[k].heal / 2} ♥  ·  ${FOOD[k].desc}`, act: 'eat' }));
+    if (this.tab === 0) return Object.keys(FOOD).filter((k) => s.food[k] > 0).map((k) => ({ id: k, name: FOOD[k].name, tag: `×${s.food[k]}`, note: `<b>+${FOOD[k].heal / 2} ♥</b> ${FOOD[k].desc}`, act: 'eat' }));
     if (this.tab === 1) return Object.keys(MATS).filter((k) => s.mats[k] > 0).map((k) => ({ id: k, name: MATS[k].name, tag: `×${s.mats[k]}`, note: MATS[k].from }));
     if (this.tab === 2) {
       const rows = Object.keys(SUPPLY).map((k) => ({ id: k, name: SUPPLY[k].name, tag: `×${s.sup[k] || 0}`, note: SUPPLY[k].desc }));
@@ -491,14 +492,14 @@ export class Survival {
     if (!this.bagOpen) return;
     const p = this.g.player, rows = this._rows(); this.sel = Math.min(this.sel, Math.max(0, rows.length - 1));
     const tabs = ['Food', 'Materials', 'Gear', 'Cosmetics'].map((t, i) => `<div class="tab${i === this.tab ? ' on' : ''}" data-tab="${i}">${t}</div>`).join('');
-    const empty = ['No food. Fruit grows by the trees, fish swim in the sea, shrooms hide in the caves.', 'No materials yet. Critters, chests and the pink dream drop them.', '', 'No cosmetics yet. Trade or craft them at the Exchange Post.'][this.tab];
+    const empty = ['Nothing to eat yet. Check under the fruit trees.', 'No materials yet. Critters, chests and the pink dream drop them.', '', 'No cosmetics yet. Trade or craft them at the Exchange Post.'][this.tab];
     const list = rows.length ? rows.map((r, i) => `<div class="row${i === this.sel ? ' sel' : ''}" data-i="${i}"><span>${r.name}<small>${r.note || ''}</small></span><em>${r.tag}</em></div>`).join('') : `<div class="none">${empty}</div>`;
     const hp = `${(p.hp / 2).toFixed(1)} / ${p.maxHp / 2} hearts`;
-    this.bagEl.innerHTML = `<div class="panel"><div class="ttl txt">Bag</div><div class="sub">${hp}  ·  air ${Math.round(this.o2)}%  ·  lamp ${Math.round(this.batt)}%  ·  ${this.g.items.s.gems} ◆</div>
+    this.bagEl.innerHTML = `<div class="panel"><div class="ttl txt">Bag</div><div class="sub"><span>${hp}</span><span>Air ${Math.round(this.o2)}%</span><span>Lamp ${Math.round(this.batt)}%</span><span>${this.g.items.s.gems} <i class="gem"></i></span></div>
       <div class="tabs">${tabs}</div><div class="rows">${list}</div>
-      <div class="msg">${this.g.touch ? 'Tap to eat, equip or wear' : 'A/D tabs  ·  W/S choose  ·  Enter use  ·  H quick-eat  ·  Esc close'}</div><div class="close btnx">CLOSE</div></div>`;
+      <div class="msg">${this.g.touch ? 'Tap to eat, equip or wear' : keys([['A D', 'Tabs'], ['W S', 'Choose'], ['Enter', 'Use'], ['H', 'Quick eat'], ['Esc', 'Close']])}</div><div class="close btnx">CLOSE</div></div>`;
   }
-  // ---------------------------------------------------------------- crafting (the Exchange Post's second page)
+  // crafting (the Exchange Post's second page)
   canCraft(r) { return Object.entries(r.need).every(([id, n]) => this.count(id) >= n); }
   craft(r) {
     const g = this.g;
@@ -511,7 +512,7 @@ export class Survival {
     return `Crafted ${nameOf(r.out)}.`;
   }
 
-  // ---------------------------------------------------------------- HUD
+  // HUD
   hud(dt) {
     const g = this.g, p = g.player, R = g.region;
     const showO2 = this.under || this.o2 < 99.5;
@@ -524,7 +525,7 @@ export class Survival {
     if (this.tripT > 0) this.tripEl.textContent = `Pink dream  ${Math.ceil(this.tripT)}s`;
     const fc = this.foodCount(), want = p && p.hp < p.maxHp - 0.5 && fc > 0;
     this.foodEl.style.display = want ? 'block' : 'none';
-    if (want) this.foodEl.textContent = `${g.touch ? 'EAT' : 'H'}  eat  ·  ${fc} food`;
+    if (want) this.foodEl.textContent = `${g.touch ? 'Tap EAT' : 'H to eat'} (${fc} food)`;
     document.body.classList.toggle('dreaming', this.tripK > 0.02);
   }
 }

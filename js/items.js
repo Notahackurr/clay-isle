@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { C, height, rand, clamp, pathDist } from './core.js';
 import { node, colorScale } from './assets.js';
 import { RECIPES, nameOf } from './survival.js';
+const keys = (list) => list.map(([k, t]) => `<span class="keys">${k.split(' ').map((x) => `<kbd>${x}</kbd>`).join('')} ${t}</span>`).join('');
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const KEY = 'clayIsle.save.v2';
@@ -131,7 +132,7 @@ export class Items {
     }
   }
 
-  // ---------------------------------------------------------------- equipment
+  // equipment
   select(slot) {
     if (slot === 'tool' && !this.has('shovel')) { this.g.banner('', 'No tool. Search the sea caves.', 1.4, true); return; }
     if (this.slot === slot) this.cycle(slot);
@@ -146,7 +147,7 @@ export class Items {
   }
   step(dir) { const i = SLOTS.indexOf(this.slot); let j = (i + dir + 3) % 3; if (SLOTS[j] === 'tool' && !this.has('shovel')) j = (j + dir + 3) % 3; this.slot = SLOTS[j]; this.g.player.refreshWeapons(); this._hud(); }
 
-  // ---------------------------------------------------------------- shrine shop
+  // shrine shop
   placeShrine() {
     const g = this.g;
     let best = null;
@@ -200,7 +201,7 @@ export class Items {
     if (inp.pressed.has('roll') || inp.pressed.has('pause')) this.closeShop();
   }
 
-  // ---------------------------------------------------------------- DOM
+  // DOM
   _dom() {
     const hud = document.getElementById('hud');
     this.gemEl = document.createElement('div'); this.gemEl.id = 'gems'; this.gemEl.className = 'txt play-only';
@@ -241,7 +242,7 @@ export class Items {
     this.gemEl.innerHTML = `<i class="gem"></i>${this.s.gems}`;
     SLOTS.forEach((s, i) => {
       const el = this.slotEls[i], id = s === 'tool' ? (this.has('shovel') ? 'shovel' : null) : this.s.equip[s];
-      el.querySelector('span').textContent = id ? ITEMS[id].name.replace('Repeater ', 'Rep. ') : '—';
+      el.querySelector('span').textContent = id ? ITEMS[id].name.replace('Repeater ', 'Rep. ') : '';
       el.classList.toggle('on', this.slot === s); el.classList.toggle('empty', !id);
     });
     const ab = document.querySelector('[data-btn=attack]');
@@ -255,10 +256,10 @@ export class Items {
         const ok = S.canCraft(r), owned = ITEMS[r.out] && this.has(r.out);
         const need = Object.entries(r.need).map(([id, n]) => `<b class="${S.count(id) >= n ? 'ok' : 'no'}">${nameOf(id)} ${S.count(id)}/${n}</b>`).join(' ');
         const have = !ITEMS[r.out] ? ` (have ${S.count(r.out)})` : '';
-        return `<div class="row${i === this.sel ? ' sel' : ''}${owned ? ' own' : ''}${!ok && !owned ? ' poor' : ''}" data-i="${i}"><span>${nameOf(r.out)}${have}<small>${need}</small></span><em>${owned ? 'OWNED' : ok ? 'CRAFT' : '—'}</em></div>`;
+        return `<div class="row${i === this.sel ? ' sel' : ''}${owned ? ' own' : ''}${!ok && !owned ? ' poor' : ''}" data-i="${i}"><span>${nameOf(r.out)}${have}<small>${need}</small></span><em>${owned ? 'OWNED' : ok ? 'CRAFT' : 'NEED MORE'}</em></div>`;
       }).join('');
-      this.shopEl.innerHTML = `<div class="panel"><div class="ttl txt">Exchange Post</div><div class="sub">Craft from what you gather</div>${tabs}
-        <div class="rows">${rows}</div><div class="msg">${this.shopMsg || (this.g.touch ? 'Tap a recipe to craft it.' : 'A/D tabs  ·  W/S choose  ·  Enter craft  ·  Esc leave')}</div><div class="close btnx">LEAVE</div></div>`;
+      this.shopEl.innerHTML = `<div class="panel"><div class="ttl txt">Exchange Post</div><div class="sub">Bring materials, leave with something useful</div>${tabs}
+        <div class="rows">${rows}</div><div class="msg">${this.shopMsg || (this.g.touch ? 'Tap a recipe to craft it.' : keys([['A D', 'Tabs'], ['W S', 'Choose'], ['Enter', 'Craft'], ['Esc', 'Leave']]))}</div><div class="close btnx">LEAVE</div></div>`;
       this.shopMsg = '';
       return;
     }
@@ -266,11 +267,11 @@ export class Items {
       const it = ITEMS[id], up = it.kind === 'upgrade';
       const owned = up ? this.s.hearts >= 3 : this.has(id);
       const on = (it.kind === 'hat' || it.kind === 'fur') ? this.s.equip[it.kind] === id : it.slot ? this.s.equip[it.slot] === id : false;
-      const tag = up ? (owned ? 'MAX' : `${cost} ◆  (${this.s.hearts}/3)`) : owned ? (on ? 'EQUIPPED' : (it.kind ? 'WEAR' : 'EQUIP')) : `${cost} ◆`;
+      const tag = up ? (owned ? 'MAX' : `${cost} <i class="gem"></i> ${this.s.hearts}/3`) : owned ? (on ? 'EQUIPPED' : (it.kind ? 'WEAR' : 'EQUIP')) : `${cost} <i class="gem"></i>`;
       return `<div class="row${i === this.sel ? ' sel' : ''}${owned ? ' own' : ''}${!owned && this.s.gems < cost ? ' poor' : ''}" data-i="${i}"><span>${it.name}</span><em>${tag}</em></div>`;
     }).join('');
-    this.shopEl.innerHTML = `<div class="panel"><div class="ttl txt">Exchange Post</div><div class="sub">Trade crystal gems for gear and finery  ·  you have <b>${this.s.gems} ◆</b></div>${tabs}
-      <div class="rows">${rows}</div><div class="msg">${this.shopMsg || (this.g.touch ? 'Tap an item to buy or equip it.' : 'A/D tabs  ·  W/S choose  ·  Enter buy/equip  ·  Esc leave')}</div><div class="close btnx">LEAVE</div></div>`;
+    this.shopEl.innerHTML = `<div class="panel"><div class="ttl txt">Exchange Post</div><div class="sub">Gear and finery, paid in crystal gems. You have <b>${this.s.gems} <i class="gem"></i></b></div>${tabs}
+      <div class="rows">${rows}</div><div class="msg">${this.shopMsg || (this.g.touch ? 'Tap an item to buy or equip it.' : keys([['A D', 'Tabs'], ['W S', 'Choose'], ['Enter', 'Buy or equip'], ['Esc', 'Leave']]))}</div><div class="close btnx">LEAVE</div></div>`;
     this.shopMsg = '';
   }
   update(dt) {

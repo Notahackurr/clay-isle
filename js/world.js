@@ -248,7 +248,7 @@ export class World {
     }
   }
 
-  // ---------------------------------------------------------------- digging: the ground really goes down
+  // digging: the ground really goes down
   digBase(x, y) {
     if (!this.H0) return height(x, y);
     const n = TER.n, fx = (x - TER.x0) / TER.dx, fy = (y - TER.x0) / TER.dx;

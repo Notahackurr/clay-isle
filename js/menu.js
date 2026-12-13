@@ -3,7 +3,8 @@
 import { C } from './core.js';
 
 const KEY = 'clayisle.settings';
-export const SETTINGS = { music: 0.45, sfx: 0.8, look: 1, invert: false };
+export const SETTINGS = { music: 0.45, sfx: 0.8, look: 1, invert: false, res: 'auto' };
+const RES = [['auto', 'Auto'], [540, '540p'], [720, '720p'], [1080, '1080p'], [1440, '1440p'], ['native', 'Native']];
 try { Object.assign(SETTINGS, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { /* defaults */ }
 const saveSettings = () => { try { localStorage.setItem(KEY, JSON.stringify(SETTINGS)); } catch (e) { /* private mode */ } };
 
@@ -30,10 +31,11 @@ export class Menu {
     if (g.audio) { g.audio.vol.music = SETTINGS.music; g.audio.vol.sfx = SETTINGS.sfx; }
     if (g.controls) { g.controls.mouseSens = 0.16 * SETTINGS.look; g.controls.touchSens = 0.32 * SETTINGS.look; }
     g.invertY = SETTINGS.invert;
+    g.setRes?.(SETTINGS.res);
   }
   get open() { return this.el.style.display === 'flex'; }
 
-  // ---------------------------------------------------------------- screens
+  // screens
   title() {
     this.kind = 'title'; this.pane = null;
     const word = (w, d0) => [...w].map((ch, i) => `<i style="animation-delay:${(d0 + i * 0.07).toFixed(2)}s">${ch}</i>`).join('');
@@ -47,7 +49,7 @@ export class Menu {
     const g = this.g, relics = C.RELICS.map(([k, icon]) => `<img class="${g.relics.includes(k) ? 'got' : ''}" src="data/${icon}.png">`).join('');
     this._show('pause', `
       <div class="panel">
-        <div class="ph"><h1>Paused</h1><div class="stats"><span class="rel">${relics}</span><span>${g.relics.length} / 5</span><span>⏱ ${g._fmt(g.playTime)}</span><span><i class="gem"></i> ${g.items.s.gems}</span></div></div>
+        <div class="ph"><h1>Paused</h1><div class="stats"><span class="rel">${relics}</span><span>${g.relics.length} / 5</span><span>Time ${g._fmt(g.playTime)}</span><span><i class="gem"></i> ${g.items.s.gems}</span></div></div>
         <div class="cols"><nav></nav><section class="pane"></section></div>
       </div>`);
     this._nav([['Resume', () => g.pause(false)], ['Controls', () => this._pane('controls')], ['Settings', () => this._pane('settings')], ['Restart', () => this._restart()]]);
@@ -85,7 +87,7 @@ export class Menu {
     this.sel = i; this.items.forEach((it, k) => it.el.classList.toggle('sel', k === i));
   }
 
-  // ---------------------------------------------------------------- pause panes
+  // pause panes
   _pane(which) {
     const P = this.el.querySelector('.pane'); if (!P) return;
     this.pane = which; this.confirm = null;
@@ -103,12 +105,22 @@ export class Menu {
     }
     // settings: sliders and a toggle, focusable in place of the nav
     const rows = [
-      ['music', 'Music', 0, 1, 0.05], ['sfx', 'Sound effects', 0, 1, 0.05], ['look', 'Camera speed', 0.4, 2, 0.1], ['invert', 'Invert camera Y'],
+      ['music', 'Music', 0, 1, 0.05], ['sfx', 'Sound effects', 0, 1, 0.05], ['look', 'Camera speed', 0.4, 2, 0.1], ['invert', 'Invert camera Y'], ['res', 'Resolution', 'choice'],
     ];
-    P.innerHTML = '<div class="set"></div><div class="hintline">◀ ▶ adjust · Esc back</div>';
+    P.innerHTML = '<div class="set"></div><div class="hintline"><span class="keys"><kbd>‹</kbd><kbd>›</kbd> Adjust</span><span class="keys"><kbd>Esc</kbd> Back</span></div>';
     const S = P.querySelector('.set');
     this.items = rows.map(([key, label, lo, hi, st], i) => {
       const r = document.createElement('div'); r.className = 'srow'; S.appendChild(r);
+      if (lo === 'choice') {
+        r.innerHTML = `<span>${label}</span><div class="opt"><button>◀</button><b></b><button>▶</button></div>`;
+        const [l, out, rr] = r.querySelectorAll('.opt > *');
+        const sync = () => { const e = RES.find(([v]) => v === SETTINGS.res) || RES[0]; out.textContent = e[1]; };
+        const step = (d) => { const k = Math.max(0, RES.findIndex(([v]) => v === SETTINGS.res)); SETTINGS.res = RES[(k + d + RES.length) % RES.length][0]; sync(); this._commit(); };
+        l.addEventListener('click', (e) => { e.stopPropagation(); step(-1); }); rr.addEventListener('click', (e) => { e.stopPropagation(); step(1); });
+        r.addEventListener('mouseenter', () => this._focus(i));
+        sync();
+        return { el: r, act: () => step(1), adj: (d) => step(d) };
+      }
       if (lo == null) {
         r.innerHTML = `<span>${label}</span><button class="tog"></button>`;
         const b = r.querySelector('.tog'), sync = () => { b.textContent = SETTINGS[key] ? 'On' : 'Off'; b.classList.toggle('on', !!SETTINGS[key]); };
@@ -141,7 +153,7 @@ export class Menu {
     return false;
   }
 
-  // ---------------------------------------------------------------- input
+  // input
   _key(e) {
     if (!this.open || !this.items.length) return;
     const c = e.code;

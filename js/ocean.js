@@ -81,7 +81,7 @@ export class Ocean {
     this._m = new THREE.Matrix4(); this._q = new THREE.Quaternion(); this._s = V(); this._p = V(); this._e = new THREE.Euler();
   }
 
-  // ---------------------------------------------------------------- terrain chunks
+  // terrain chunks
   _key(kx, ky) { return kx * 65536 + ky; }
   _inGrid(kx, ky) { return kx >= 0 && kx <= 6 && ky >= 0 && ky <= 6; }
   _build(kx, ky) {
@@ -207,7 +207,7 @@ export class Ocean {
   }
   clearAll() { for (const ch of this.chunks.values()) this._dispose(ch); this.chunks.clear(); this.decorDirty = true; }
 
-  // ---------------------------------------------------------------- fish schools
+  // fish schools
   _fish() {
     // skinned fish (spine rig + swim cycle), each with its own mixer so the tails beat out of phase
     this.schools = [];
@@ -259,7 +259,7 @@ export class Ocean {
     }
   }
 
-  // ---------------------------------------------------------------- red eyes in the deep dark
+  // red eyes in the deep dark
   _eyes() {
     const m = new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 0.25, 0.12), fog: false, toneMapped: false });
     const geo = new THREE.SphereGeometry(0.16, 8, 6);
@@ -291,7 +291,7 @@ export class Ocean {
     });
   }
 
-  // ---------------------------------------------------------------- cave mouths
+  // cave mouths
   _caveMesh(c) {
     const g = this.g, root = new THREE.Group();
     root.position.set(c.x, c.y, c.z);
@@ -330,7 +330,7 @@ export class Ocean {
       u.beam.visible = !this.g.region;
     }
   }
-  // ---------------------------------------------------------------- sunken sites
+  // sunken sites
   _siteMesh(s) {
     const g = this.g, A = g.assets, root = new THREE.Group(), wc = g.world.col, cols = [];
     root.position.set(s.x, s.y, s.z); this.root.add(root);

@@ -34,7 +34,7 @@ export function bakedParts(root) {
   return out;
 }
 
-// ---------------------------------------------------------------- skeleton layouts
+// skeleton layouts
 // returns { bones: [{name, parent, pos}], weigh(p) -> [[boneIndex, w], ...] } in model space
 function layout(kind, box) {
   const c = box.getCenter(V()), s = box.getSize(V());
@@ -105,7 +105,7 @@ function layout(kind, box) {
   return null;
 }
 
-// ---------------------------------------------------------------- clips
+// clips
 const q = new THREE.Quaternion(), e = new THREE.Euler();
 function clip(name, dur, bones, fn, fps = 24) {
   const n = Math.max(2, Math.round(dur * fps) + 1), times = [], tracks = [];
@@ -195,7 +195,7 @@ function clipsFor(kind, bones) {
   return C;
 }
 
-// ---------------------------------------------------------------- build / clone
+// build / clone
 function template(assets, kind, model) {
   if (TEMPLATES.has(kind)) return TEMPLATES.get(kind);
   const src = assets.raw(model), box = assets.box(model);

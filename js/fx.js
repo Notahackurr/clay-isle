@@ -6,7 +6,7 @@ import { fxMaterial, toonify } from './look.js';
 
 const TAU = Math.PI * 2;
 
-// ---------------------------------------------------------------- geometry helpers (z up)
+// geometry helpers (z up)
 export function ringGeo(r0, r1, seg = 64, a0 = 0, a1 = TAU) {
   const pos = [], uv = [], idx = [];
   for (let i = 0; i <= seg; i++) {
@@ -60,7 +60,7 @@ export function clayMaterial(color, rough = 0.85) {
   return toonify(m, { weave: 0.18, scale: 1 / (0.035 * 16) });
 }
 
-// ---------------------------------------------------------------- sparks shader
+// sparks shader
 const SPARK_VS = `attribute vec2 corner; attribute float size; attribute vec4 tint; varying vec4 v_tint; varying vec2 v_c;
 void main() { vec4 vp = modelViewMatrix * vec4(position, 1.0); vp.xy += corner * size; gl_Position = projectionMatrix * vp; v_tint = tint; v_c = corner; }`;
 const SPARK_FS = `varying vec4 v_tint; varying vec2 v_c;

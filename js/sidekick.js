@@ -1,5 +1,5 @@
 // Pip: a little winged clay frog who flies at your shoulder. Call him (V) and he explains whatever you're in the
-// middle of, in a sing-song synthetic voice; he also chirps the small asides the game used to print across the screen.
+// middle of, in a sing-song synthetic voice, and chirps short asides along the way.
 import * as THREE from 'three';
 import { C, clamp, ss, rand, lerp, TAU } from './core.js';
 import { lumpySphere } from './fx.js';
@@ -78,7 +78,7 @@ export class Sidekick {
     this.box.addEventListener('click', (e) => { e.stopPropagation(); this.call(); });
   }
 
-  // ---------------------------------------------------------------- what's going on, in Pip's words
+  // what's going on, in Pip's words
   _scenario() {
     const g = this.g, S = g.survival, R = g.region, p = g.player;
     if (S?.dark) return 'dark';
@@ -99,7 +99,7 @@ export class Sidekick {
     if (sc === 'air') return ['You\'re running out of air!', 'Swim through the shiny bubbles, or kick up to the surface. Vent bubbles work too!'];
     if (sc === 'batt') return [`Your lamp is at ${Math.round(S.batt)} percent and fading.`, 'Battery cells glow yellow on the ledges. I put markers on them! You can also craft spares at the Exchange Post.'];
     if (sc === 'trip') return ['Whoaaa, everything\'s pink and fluffy!', `That's the shroom mist. It lasts about ${Math.ceil(S.tripT)} more seconds.`, 'All the glittery bits are real ingredients. Grab them before they fade!'];
-    if (sc === 'hungry') return food ? ['Your hearts are running low.', `You've got ${food} food in the bag. ${key('Press H', 'Tap EAT')} to munch something!`] : ['Your hearts are running low and the bag is empty.', 'Sunfruit grows by the trees, fish swim in the sea, shrooms hide in caves. Crabs and beetles are edible too!'];
+    if (sc === 'hungry') return food ? ['Your hearts are running low.', `You've got ${food} food in the bag. ${key('Press H', 'Tap EAT')} to munch something!`] : ['Your hearts are running low and the bag is empty.', 'Try the sunfruit under the trees, or catch a fish. Crabs and beetles count too!'];
     if (R?.kind === 'maze') {
       if (R.easy && R.chests.some((c) => !c.opened)) return ['A nice gentle cave, this one.', 'Follow the glow to the chest at the end. I just know there\'s a shovel in it!', `Mind your air bar, and ${key('press T', 'tap Teleport out')} whenever you want out.`];
       L.push(R.objective().replace(/^[^:]*: ?/, (m) => m) + '.');
@@ -130,15 +130,15 @@ export class Sidekick {
     const tips = [
       'Gems buy gear at the Exchange Post on the summit. It\'s the gold diamond on the map, and it crafts things too!',
       it.has('shovel') ? `With the shovel, dig ${key('(click)', '(DIG)')} on dry land again and again until the ground gives way into a chasm.` : 'Sea caves hide treasure. The first one you find has a shovel in it!',
-      'Hunger slowly eats your hearts. Eat fruit, fish, shrooms or critters to stay full.',
-      'Pink shrooms make everything pink and fluffy for a while. Pretty, and full of ingredients!',
+      'Hunger nibbles at your hearts. Snack now and then and you\'ll be fine!',
+      'Pink shrooms turn the world all fluffy for a bit. Grab the sparkly bits while it lasts!',
       `Sprint with ${key('Shift', 'the outer stick ring')}. It works when swimming too, great for catching fish!`,
     ];
     if (left.length) L.push(tips[this.tipI++ % tips.length]);
     return L;
   }
 
-  // ---------------------------------------------------------------- talking
+  // talking
   call() {
     const g = this.g; if (g.mode !== 'play' && g.mode !== 'cine') return;
     if (this.talk && !this.talk.quip) { this._next(); return; }
@@ -174,7 +174,7 @@ export class Sidekick {
     this.moreEl.textContent = T.quip ? '' : T.shown >= T.text.length ? (last ? (this.g.touch ? 'tap' : 'V') : (this.g.touch ? 'tap ▸' : 'V ▸')) : '';
   }
 
-  // ---------------------------------------------------------------- per frame
+  // per frame
   update(dt) {
     const g = this.g, p = g.player, F = this.F; if (!p) return;
     this.t += dt;

@@ -60,7 +60,7 @@ export function ownMaterials(obj) {
 function cloneToon(mt) {
   const n = mt.clone();
   const t = TOON.get(mt);
-  toonify(n, { weave: t ? t.u.weaveK.value : 0.2, scale: t ? t.u.weaveScale.value : TILE_FREQ, fade: t ? t.u.nearFade.value || false : true });
+  toonify(n, { weave: t ? t.u.weaveK.value : 0.2, scale: t ? t.scale : TILE_FREQ, fade: t ? t.u.nearFade.value || false : true });
   return n;
 }
 
@@ -185,7 +185,7 @@ export class Assets {
   }
 }
 
-// ---------------------------------------------------------------- blended animation controller
+// blended animation controller
 const FPS = 30;
 export class AnimController {
   constructor(rig, { locomotion = ['idle', 'walk', 'run'], walkSpeed = 4.4, runSpeed = 7.8, walkRate = 1.45, runRate = 1.2 } = {}) {

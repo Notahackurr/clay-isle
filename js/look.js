@@ -8,7 +8,7 @@ export const WEAVE_K = 0.2;
 export const TILE_FREQ = 1 / (0.035 * 16);   // one thread ~3.5 cm, 16 threads per tile
 export const SHADOW_FLOOR = 0.30;
 
-// ---------------------------------------------------------------- global shader patches
+// global shader patches
 export function patchChunks() {
   const SC = THREE.ShaderChunk;
   // simplepbr-style fog: exp(-density * distance)
@@ -27,17 +27,117 @@ export function patchChunks() {
 }
 
 let weaveTex = null;
-export function setWeaveTexture(t) { weaveTex = t; }
+export function setWeaveTexture(t) { if (t) weaveTex = t; }
 
-// add the woven-cloth overlay to a standard material
+// Craft-cloth surface: coarse burlap, a printed halftone and a hand-sewn running stitch, mixed 10 : 10 : 5
+// into one tileable greyscale (0.5 = no change). toonify lays it over every asset at CLOTH_K.
+export const CLOTH_K = 0.2;
+const CLOTH_SCALE = 0.36;   // the cloth is toy-sized: about 10 cm yarns, readable from the play camera
+const LAYER = { burlap: 0.10, halftone: 0.10, stitch: 0.05 };
+const CLOTH_N = 512;
+let clothPx = null;
+function hash2(x, y, s) { let h = (x * 374761393 + y * 668265263 + s * 2246822519) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; }
+function pnoise(x, y, cells, seed) {   // value noise that wraps every `cells`
+  const xi = Math.floor(x), yi = Math.floor(y), fx = x - xi, fy = y - yi;
+  const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy), w = (a) => ((a % cells) + cells) % cells;
+  const a = hash2(w(xi), w(yi), seed), b = hash2(w(xi + 1), w(yi), seed), c = hash2(w(xi), w(yi + 1), seed), d = hash2(w(xi + 1), w(yi + 1), seed);
+  return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+}
+export function clothPixels() {
+  if (clothPx) return clothPx;
+  const N = CLOTH_N, YARN = 16, HT = 40;
+  const burlap = new Float32Array(N * N), halftone = new Float32Array(N * N), stitch = new Float32Array(N * N), hgt = new Float32Array(N * N);
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const i = y * N + x;
+    // burlap: plain weave of uneven, hairy jute yarns with open gaps between them
+    const wob = (pnoise(x / 32, y / 32, N / 32, 7) - 0.5) * 0.1;
+    const u = x / N * YARN + wob, v = y / N * YARN + (pnoise(x / 32, y / 32, N / 32, 9) - 0.5) * 0.1;
+    const ci = Math.floor(u), cj = Math.floor(v), fu = u - ci, fv = v - cj;
+    const ti = 0.3 + 0.05 * hash2(((ci % YARN) + YARN) % YARN, 0, 3), tj = 0.3 + 0.05 * hash2(((cj % YARN) + YARN) % YARN, 0, 5);
+    const inWarp = Math.abs(fu - 0.5) < ti, inWeft = Math.abs(fv - 0.5) < tj;
+    const warpTop = ((ci + cj) & 1) === 0;
+    let h = 0, val = 0.12;   // the dark gap between yarns
+    const prof = (d, t) => Math.sqrt(Math.max(0, 1 - (d / t) * (d / t)));
+    if (inWarp && (warpTop || !inWeft)) { const p = prof(fu - 0.5, ti), arch = Math.sin(Math.PI * fv); h = p * (0.55 + 0.45 * arch); val = 0.35 + 0.6 * h; }
+    else if (inWeft) { const p = prof(fv - 0.5, tj), arch = Math.sin(Math.PI * fu); h = p * (0.55 + 0.45 * arch); val = 0.35 + 0.6 * h; }
+    const fibre = pnoise(inWarp && warpTop ? x / 2 : x / 22, inWarp && warpTop ? y / 22 : y / 2, inWarp && warpTop ? N / 2 : N / 22, 11);
+    burlap[i] = Math.min(1, Math.max(0, val * (0.75 + 0.5 * fibre))); hgt[i] = h;
+    // halftone: a 45-degree dot screen whose dots swell and shrink in soft patches
+    const a = (x + y) / N * HT, b = (x - y) / N * HT, da = a - Math.round(a), db = b - Math.round(b);
+    const r = 0.2 + 0.03 * hash2(((Math.round(a) % HT) + HT) % HT, ((Math.round(b) % HT) + HT) % HT, 13), dd = Math.hypot(da, db);
+    halftone[i] = Math.min(1, Math.max(0, (dd - r) / 0.12 + 0.5));
+  }
+  // hand-sewn running stitches: a few wandering seams, raised thread with a cast shadow and needle holes
+  for (let k = 0; k < N * N; k++) stitch[k] = 0.5;
+  const seams = [[0.18, 0, 1.0], [0.63, 0, -1.0], [0.41, 1, 2.0]];
+  const plot = (px, py, val, rad) => {
+    for (let oy = -rad; oy <= rad; oy++) for (let ox = -rad; ox <= rad; ox++) {
+      if (ox * ox + oy * oy > rad * rad + 0.5) continue;
+      const qx = ((Math.round(px) + ox) % N + N) % N, qy = ((Math.round(py) + oy) % N + N) % N, q = qy * N + qx;
+      stitch[q] = val; if (val > 0.6) hgt[q] = Math.max(hgt[q], 0.9);
+    }
+  };
+  for (const pass of [0, 1]) for (const [off, dir, wav] of seams) {   // shadows first, thread on top
+    const dash = 16, gap = 9;
+    for (let t = 0; t < N; t++) {
+      const across = off * N + Math.sin(t / N * Math.PI * 2 * wav) * 10 + (pnoise(t / 40, off * 9, N / 40, 17) - 0.5) * 6;
+      const along = t % (dash + gap);
+      const [px, py] = dir ? [across, t] : [t, across];
+      if (pass === 0) { if (along < dash) plot(px + 2, py + 2, 0.18, 2.4); else if (along === dash + 2 || along === dash + gap - 2) plot(px, py, 0.04, 1.4); }
+      else if (along < dash) plot(px, py, along < 2 || along > dash - 3 ? 0.78 : 0.97, 2.0);
+    }
+  }
+  // merge the three layers by their opacities, then emboss with the yarn/thread height so it reads as relief
+  const tot = LAYER.burlap + LAYER.halftone + LAYER.stitch, wB = LAYER.burlap / tot, wH = LAYER.halftone / tot, wS = LAYER.stitch / tot;
+  let mean = 0;
+  for (let k = 0; k < N * N; k++) mean += burlap[k] * wB * 1.5 + halftone[k] * wH * 0.55;
+  mean /= N * N;
+  const raw = new Float32Array(N * N);
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const i = y * N + x, j = ((y + 1) % N) * N + (x + 1) % N, l = ((y + N - 1) % N) * N + (x + N - 1) % N;
+    const emb = (hgt[l] - hgt[j]) * 0.22;
+    raw[i] = (burlap[i] * wB * 1.5 + halftone[i] * wH * 0.55 - mean) * 1.25 + (stitch[i] - 0.5) * wS * 5.0 + emb;
+  }
+  // stretch to the full 0..1 range around a neutral 0.5, so the 20% overlay is 20% of a full-contrast cloth
+  const sorted = Float32Array.from(raw).sort(), lo = sorted[Math.floor(N * N * 0.01)], hi = sorted[Math.floor(N * N * 0.99)];
+  const span = Math.max(Math.abs(lo), Math.abs(hi)) || 1;
+  const out = new Uint8Array(N * N);
+  for (let k = 0; k < N * N; k++) out[k] = Math.round(Math.min(1, Math.max(0, 0.5 + 0.5 * raw[k] / span)) * 255);
+  const relief = new Uint8Array(N * N);   // soft yarn + thread height for the light-catching bump
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    let a = 0; for (let oy = -1; oy <= 1; oy++) for (let ox = -1; ox <= 1; ox++) a += hgt[((y + oy + N) % N) * N + (x + ox + N) % N];
+    relief[y * N + x] = Math.round(Math.min(1, a / 9) * 255);
+  }
+  return (clothPx = { N, px: out, relief, layers: { burlap, halftone, stitch } });
+}
+function clothTexture() {
+  const { N, px, relief } = clothPixels(), rgba = new Uint8Array(N * N * 4);
+  for (let k = 0; k < N * N; k++) { rgba[k * 4] = px[k]; rgba[k * 4 + 1] = relief[k]; rgba[k * 4 + 2] = px[k]; rgba[k * 4 + 3] = 255; }
+  const t = new THREE.DataTexture(rgba, N, N, THREE.RGBAFormat);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps = true; t.anisotropy = 8; t.needsUpdate = true;
+  return t;
+}
+// the same cloth as a CSS image, so the menus are made of the same stuff as the world
+export function clothCSS(k = CLOTH_K) {   // k: the overlay strength baked into the image (CSS layers have no opacity)
+  const { N, px } = clothPixels(), cv = document.createElement('canvas'); cv.width = cv.height = N;
+  const cx = cv.getContext('2d'), im = cx.createImageData(N, N);
+  for (let i = 0; i < N * N; i++) { const v = Math.round(128 + (px[i] - 128) * k); im.data[i * 4] = im.data[i * 4 + 1] = im.data[i * 4 + 2] = v; im.data[i * 4 + 3] = 255; }
+  cx.putImageData(im, 0, 0);
+  return cv.toDataURL('image/png');
+}
+
+// toon bands, cloth surface, near-camera fade and optional grass sway / caustics for a standard material
 export const TOON = new WeakMap();   // material -> { weave uniforms, csc }
 export const WIND_T = { value: 0 };   // shared clock for grass sway
 export function toonify(mat, { weave = WEAVE_K, scale = TILE_FREQ, fade = true, sway = 0, caustic = 0 } = {}) {
   if (!mat || TOON.has(mat)) return mat;
-  const u = { weaveTex: { value: weaveTex }, weaveK: { value: weave }, weaveScale: { value: scale }, nearFade: { value: fade === true ? 1.5 : +fade || 0 } };
+  if (weave > 0 && !weaveTex) weaveTex = clothTexture();
+  weave = weave > 0 ? CLOTH_K : 0;   // one strength everywhere it is used
+  const u = { weaveTex: { value: weaveTex }, weaveK: { value: weave }, weaveScale: { value: scale * CLOTH_SCALE }, nearFade: { value: fade === true ? 1.5 : +fade || 0 } };
   const csc = { value: new THREE.Vector4(1, 1, 1, 1) };
-  TOON.set(mat, { u, csc });
-  const useWeave = false;   // the woven-cloth overlay is retired: clean toon surfaces everywhere
+  TOON.set(mat, { u, csc, scale });
+  const useWeave = weave > 0;
   mat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, u); sh.uniforms.csc = csc;
     if (sway || caustic) sh.uniforms.windT = WIND_T;
@@ -47,6 +147,7 @@ export function toonify(mat, { weave = WEAVE_K, scale = TILE_FREQ, fade = true, 
 	  transformed.xy += vec2( sin( windT * 1.7 + position.x * 0.45 + position.y * 0.21 ), cos( windT * 1.3 + position.y * 0.38 ) * 0.6 ) * bend * ${sway.toFixed(3)} * gust; }` : ''));
     sh.fragmentShader = 'varying vec3 vWeavePos;\nvarying vec3 vWeaveNrm;\nuniform sampler2D weaveTex;\nuniform float weaveK;\nuniform float weaveScale;\nuniform vec4 csc;\nuniform float nearFade;\n' + (caustic ? 'uniform float windT;\n' : '') +
       sh.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
+	float clothH = 0.0;
 	if ( nearFade > 0.0 ) {   // screen-door fade for anything right in front of the lens (foliage, trunks, rocks)
 		float th = fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) );
 		if ( smoothstep( nearFade * 0.35, nearFade, length( vViewPosition ) ) < th ) discard;
@@ -55,8 +156,10 @@ export function toonify(mat, { weave = WEAVE_K, scale = TILE_FREQ, fade = true, 
 		vec3 wp = vWeavePos * weaveScale;
 		vec3 ww = pow( abs( vWeaveNrm ) / max( length( vWeaveNrm ), 1e-4 ), vec3( 4.0 ) );
 		ww /= max( ww.x + ww.y + ww.z, 1e-4 );
-		float wv = texture2D( weaveTex, wp.yz ).r * ww.x + texture2D( weaveTex, wp.xz ).r * ww.y + texture2D( weaveTex, wp.xy ).r * ww.z;
-		diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * ( 2.0 * wv ), weaveK );
+		vec2 cx = texture2D( weaveTex, wp.yz ).rg, cy = texture2D( weaveTex, wp.xz ).rg, cz = texture2D( weaveTex, wp.xy ).rg;
+		vec2 wv = cx * ww.x + cy * ww.y + cz * ww.z;
+		clothH = wv.y;
+		diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * ( 2.0 * wv.x ), weaveK );
 	}` : ''}
 	diffuseColor *= csc;${caustic ? `
 	{ float dz = ${C.WATER_Z.toFixed(2)} - vWeavePos.z;
@@ -65,14 +168,23 @@ export function toonify(mat, { weave = WEAVE_K, scale = TILE_FREQ, fade = true, 
 	    float c = pow(1.0 - abs(sin(w.x * 1.9 + windT * 0.9) * sin(w.y * 2.2 - windT * 0.8)), 7.0)
 	            + 0.6 * pow(1.0 - abs(sin(w.x * 3.1 - windT * 1.3 + 1.7) * sin(w.y * 2.7 + windT)), 9.0);
 	    diffuseColor.rgb *= 1.0 + ${caustic.toFixed(2)} * c * exp(-dz / 16.0) * smoothstep(0.05, 0.8, dz);
-	  } }` : ''}`).replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n\ttotalEmissiveRadiance *= csc.rgb;');
+	  } }` : ''}`).replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n\ttotalEmissiveRadiance *= csc.rgb;')
+      .replace('#include <normal_fragment_maps>', useWeave ? `#include <normal_fragment_maps>
+	{   // yarn and thread relief: raised fibres catch the light, so the cloth reads as stuff, not a print
+		vec3 sp = -vViewPosition, sx = dFdx( sp ), sy = dFdy( sp );
+		float hh = clothH * 0.012;
+		vec3 r1 = cross( sy, normal ), r2 = cross( normal, sx );
+		float det = dot( sx, r1 );
+		vec3 grad = sign( det ) * ( dFdx( hh ) * r1 + dFdy( hh ) * r2 );
+		normal = normalize( abs( det ) * normal - grad );
+	}` : '#include <normal_fragment_maps>');
   };
   mat.customProgramCacheKey = () => (useWeave ? 'weave' : 'plain') + (fade ? 'f' : '') + (sway ? 's' + sway : '') + (caustic ? 'c' : '');
   if (mat.opacity < 1 || mat.transparent) mat.transparent = true;
   return mat;
 }
 
-// ---------------------------------------------------------------- sky
+// sky
 const SKY_VS = `varying vec3 v_dir;
 void main() { v_dir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position.z = gl_Position.w * 0.99999; }`;
 const SKY_FS = `uniform vec3 zenith; uniform vec3 horizon; uniform vec3 ground; uniform vec3 sun_dir; uniform vec3 sun_col;
@@ -122,7 +234,7 @@ void main() {
   gl_FragColor = vec4(col, 1.0);
 }`;
 
-// ---------------------------------------------------------------- water
+// water
 const WATER_VS = `uniform float env_time; uniform vec2 offset; varying vec3 v_world; varying vec3 v_normal;
 // a sum of travelling swells: calm in the lagoon, rolling out at sea
 void main() {
@@ -190,7 +302,7 @@ void main() {
   gl_FragColor = vec4(col, alpha);
 }`;
 
-// ---------------------------------------------------------------- glow sprites (fireflies, pollen, sparks)
+// glow sprites (fireflies, pollen, sparks)
 export const GLOW_VS = `attribute vec2 corner; attribute vec2 seedsize; uniform float env_time; uniform float wander; uniform float size_mul;
 varying float v_alpha; varying vec2 v_corner;
 void main() {
@@ -252,7 +364,7 @@ void main() { vec2 p = v_uv * 2.0 - 1.0; float r = length(p); if (r > 1.0) disca
   float alpha = smoothstep(1.0, 0.7, r) * open_k * (0.75 + 0.25 * sw); gl_FragColor = vec4(col * alpha * 0.9, alpha); }`;
 export const FX_VERT = FX_VS;
 
-// ---------------------------------------------------------------- post chain
+// post chain
 const QUAD_VS = `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
 const BRIGHT_FS = `uniform sampler2D src; uniform vec2 texel; uniform float threshold; varying vec2 vUv;
 void main() { vec3 c = texture2D(src, vUv + texel * vec2(-1.0, -1.0)).rgb + texture2D(src, vUv + texel * vec2(1.0, -1.0)).rgb
@@ -365,7 +477,7 @@ export class Post {
   }
 }
 
-// ---------------------------------------------------------------- day cycle
+// day cycle
 // t, zenith, horizon, sun colour, ambient(sky), fog density
 const KEYS = [
   [0.00, [0.012, 0.010, 0.060], [0.050, 0.045, 0.140], [0.30, 0.42, 0.95], [0.085, 0.080, 0.220], 0.0040],

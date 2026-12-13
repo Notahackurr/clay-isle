@@ -62,7 +62,7 @@ export class Controls {
   }
   capture(on) { if (!on && document.pointerLockElement) document.exitPointerLock(); }
 
-  // ---------------------------------------------------------------- touch
+  // touch
   _touch() {
     const ui = document.getElementById('touch');
     this.ui = ui;
@@ -444,7 +444,7 @@ export class HUD {
     }
     g.survival?.hud(dt);
     // objective / timer / clock
-    // the top-of-screen objective line is retired: Pip explains things when called
+    // no objective line: Pip explains things when called
     const tl = g.activeTimer();
     this.timer.style.display = tl != null ? 'block' : 'none';
     if (tl != null) { this.timer.textContent = Math.max(0, tl).toFixed(1); this.timer.classList.toggle('hurry', tl < 5); }

@@ -132,7 +132,7 @@ export class Game {
     this.camera = new THREE.PerspectiveCamera(56, innerWidth / innerHeight, 0.15, 1200);
     this.scene.add(this.camera);
     this.post = new Post(r);
-    // ---------------- data
+    // data
     progress(0.02, 'island');
     const tl = new THREE.TextureLoader();
     const loadTex = (u, srgb) => tl.loadAsync(u).then((t) => { t.wrapS = t.wrapT = THREE.RepeatWrapping; if (srgb) t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t; });
@@ -159,7 +159,7 @@ export class Game {
     await Promise.all([this.assets.loadAll(models), this.audio.preload()]);
     progress(0.85, 'building');
     await new Promise((res) => setTimeout(res, 0));
-    // ---------------- build
+    // build
     this.mode = 'boot'; this.clock = 0; this.enemies = []; this.relics = []; this.relicItems = []; this.hitstopT = 0; this.playTime = 0; this.kills = 0;
     this.bossState = 'sealed'; this._vortexT = null; this._bossFail = false; this.held = new Map();
     this._spawnFocus = V(C.SITES.spawn.x, C.SITES.spawn.y, 3);
@@ -209,8 +209,20 @@ export class Game {
     r.setAnimationLoop(() => this._loop());
   }
 
+  // Settings > Resolution: 'auto' trades render scale for a steady frame rate; a fixed height or 'native' pins it
+  setRes(mode) {
+    this.resMode = mode;
+    if (this.renderer && this.post) this._resize();
+  }
+  _fixedPR() {
+    const dpr = window.devicePixelRatio || 1, m = this.resMode;
+    if (m === 'native') return Math.min(dpr, 3);
+    return clamp(m / innerHeight, 0.35, Math.min(dpr * 1.5, 3));
+  }
   _resize() {
     const w = innerWidth, h = innerHeight;
+    if (this.resMode && this.resMode !== 'auto') this.pr = this._fixedPR();
+    else if (this.pr > this.maxPR) this.pr = this.maxPR;
     this.renderer.setPixelRatio(this.pr);
     this.renderer.setSize(w, h, false);
     this.renderer.domElement.style.width = w + 'px'; this.renderer.domElement.style.height = h + 'px';
@@ -321,6 +333,7 @@ export class Game {
     this._ft.push(dt);
     if (this._ft.length < 90) return;
     const avg = this._ft.reduce((a, b) => a + b, 0) / this._ft.length; this._ft = [];
+    if (this.resMode && this.resMode !== 'auto') { this.fps = 1 / avg; return; }
     let pr = this.pr;
     if (avg > 1 / 50 && pr > 0.7) pr = Math.max(0.7, pr - 0.1);
     else if (avg < 1 / 58 && pr < this.maxPR) pr = Math.min(this.maxPR, pr + 0.05);
@@ -459,10 +472,10 @@ export class Game {
   }
   depthLabel() {
     const R = this.region, p = this.player.pos;
-    if (R) return R.kind === 'maze' ? 'Sea cave' : `Chasm layer ${R.layer}  ·  ${Math.round((R.TOP - p.z) + (R.layer - 1) * R.TOP)} m down`;
+    if (R) return R.kind === 'maze' ? 'Sea cave' : `Chasm layer ${R.layer}, ${Math.round((R.TOP - p.z) + (R.layer - 1) * R.TOP)} m down`;
     const r = Math.hypot(p.x, p.y), yd = Math.max(0, (r - SEA.DARK_R0) / 0.9144), D = darkness(p.x, p.y);
     const dep = Math.max(0, this.waterZ(p.x, p.y) - p.z);
-    return `${Math.round(r / 0.9144)} yd out${dep > 0.5 ? `  ·  ${dep.toFixed(0)} m deep` : ''}${yd > 0 ? `  ·  dark ${Math.round(D * 100)}%` : ''}`;
+    return `${Math.round(r / 0.9144)} yd out${dep > 0.5 ? `, ${dep.toFixed(0)} m deep` : ''}${yd > 0 ? `, ${Math.round(D * 100)}% dark` : ''}`;
   }
   _transition(fn, dur = 0.35) { if (!this._xfer) this._xfer = { t: 0, fn, dur, done: false }; }
   _xferUpdate(dt) {
@@ -614,7 +627,7 @@ export class Game {
       this.banner(`Chasm layer ${layer}`, `${this.region.flavor()} Press T to teleport out.`, 3.4);
     }, 0.45);
   }
-  // ---------------- wildlife: crabs on the beaches, beetles in the woods, bats by night, eels in the deep
+  // wildlife: crabs on the beaches, beetles in the woods, bats by night, eels in the deep
   _wildUpdate(dt) {
     const p = this.player.pos;
     this.wild = this.wild.filter((f) => {
@@ -734,7 +747,7 @@ export class Game {
   objective() {
     if (this.region) return this.region.objective();
     const pp = this.player.pos, rr = Math.hypot(pp.x, pp.y);
-    if (rr > 150) return `Open sea  ·  ${this.depthLabel()}  ·  rings on the sea floor lead into caves`;
+    if (rr > 150) return `Open sea, ${this.depthLabel()}. Rings on the sea floor lead into caves`;
     const n = this.relics.length, ex = this.extraction.state;
     if (ex === 'opening' || ex === 'descending') return 'Hold the summit: extraction inbound';
     if (ex === 'landed') return 'Board the extraction pod';
@@ -745,7 +758,7 @@ export class Game {
     const act = this.trials.find((t) => t.state === 'active');
     if (act) return act.title;
     if (this.relicItems.length) return 'Take the relic';
-    return `Relics ${n}/5  ·  Find: ${['bolt', 'ring', 'echo', 'mob'].filter((k) => !this.relics.includes(k)).map((k) => C.SITES[k].name).join(', ')}`;
+    return `Relics ${n}/5. Still out there: ${['bolt', 'ring', 'echo', 'mob'].filter((k) => !this.relics.includes(k)).map((k) => C.SITES[k].name).join(', ')}`;
   }
 
   // ================================================================ debug (F1)

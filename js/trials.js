@@ -445,7 +445,7 @@ export class Extraction {
     this.state = 'closed'; this.t = 0; this.openK = 0; this.pillar = 0;
     this.land = V(0, 6, height(0, 6));
   }
-  // ---------------------------------------------------------------- 1. the sky opens (cutscene)
+  // 1. the sky opens (cutscene)
   open() {
     if (this.state !== 'closed') return;
     const g = this.g, p = g.player;
@@ -472,7 +472,7 @@ export class Extraction {
   }
   prompt() { return this.canBoard() ? 'Signal the pod' : null; }
   interact() { if (this.canBoard()) { this.board(); return true; } return false; }
-  // ---------------------------------------------------------------- 3. boarding (cutscene)
+  // 3. boarding (cutscene)
   board() {
     const g = this.g, p = g.player;
     this.state = 'cutscene'; this.t = 0;

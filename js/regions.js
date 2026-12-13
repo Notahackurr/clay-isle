@@ -101,7 +101,7 @@ class Region {
   }
 }
 
-// ---------------------------------------------------------------- shared helpers
+// shared helpers
 // a coloured terrain grid: positions from a height array, triangles kept where keep(i) for any corner
 function gridMesh(nx, ny, x0, y0, G, H, col, keep, flip, mat) {
   const pos = new Float32Array(nx * ny * 3), cc = new Float32Array(nx * ny * 3), uv = new Float32Array(nx * ny * 2), idx = [];
@@ -160,7 +160,7 @@ const STYLES = [
 ];
 const mix3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 
-// ---------------------------------------------------------------- the giant fungus
+// the giant fungus
 // the Meshy fungus with its own stem stretched down to the ground, however high the cap stands:
 // the base flare is kept, the shaft is drawn out, thickened toward the root and given a slight lean.
 // Its cap's real profile is measured once, so you stand on the cap itself, not on an invisible disc.
@@ -203,7 +203,7 @@ function tallFungus(A, parent, x, y, zTop, s, zFloor, rot, lean, leanDir) {
   return { g, fl };
 }
 
-// ---------------------------------------------------------------- vines
+// vines
 // one continuous plant from the rim of the step above to the step below: two twisting strands that curl
 // over the edge, leaves all the way down and glowing buds so you can find them in the dark.
 let VINE_MATS = null;
@@ -664,7 +664,7 @@ export class Chasm extends Region {
     return h;
   }
   waterZ(x, y) { const L = this.lake; return L && Math.hypot(x - L.x, y - L.y) < L.r * 1.5 && this._baseFloor(x, y) < L.level ? L.level : -1e9; }
-  // ---------------------------------------------------------------- digging down from the floor
+  // digging down from the floor
   canDigAt(x, y) {
     if (this.wet(x, y)) return 'Too wet to dig.';
     if (this.stems.some((s) => Math.hypot(x - s.x, y - s.y) < s.r * (1 + s.fl) + 1.2)) return 'Too close to the stem.';
@@ -687,7 +687,7 @@ export class Chasm extends Region {
     pos.needsUpdate = col.needsUpdate = true; F.geo.computeVertexNormals();
   }
   wet(x, y) { return this.waterZ(x, y) > this.floorZ(x, y) - 0.2; }
-  // ---------------------------------------------------------------- the route down
+  // the route down
   _clash(p, skip) {
     for (const q of this.plats) {
       if (q === skip) continue;
@@ -949,7 +949,7 @@ export class Chasm extends Region {
     if (p.kind === 'fungus') { const F = fungusModel(this.g.assets); return d < p.s * F.stemR * 1.3 ? 1e9 : p.z - p.s * (1 - F.under); }
     return p.z - p.thick;
   }
-  // ---------------------------------------------------------------- build
+  // build
   _build(R) {
     const g = this.g, A = g.assets, O = this.O, root = this.root, TOP = this.TOP, ns = this.ns, st = this.style;
     // walls
@@ -1250,6 +1250,6 @@ export class Chasm extends Region {
   }
   objective() {
     const how = { spiral: 'descend the glowing caps', grove: 'pick a way down through the fungus grove', pillars: 'cross the stone arches and spiral down the pillars', trail: 'follow the trail cut into the wall' }[this.route];
-    return `Chasm layer ${this.layer}  ·  ${this.g.items.has('shovel') ? `${how}, then dig deeper from the floor` : 'find a way down'}`;
+    return `Chasm layer ${this.layer}. ${this.g.items.has('shovel') ? `${how}, then dig deeper from the floor` : 'Find a way down'}`;
   }
 }

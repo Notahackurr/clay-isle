@@ -73,7 +73,7 @@ export class V3 {
   flat() { return new V3(this.x, this.y, 0); }
 }
 
-// ---------------------------------------------------------------- stop-motion clock
+// stop-motion clock
 // characters step at 12 fps, environment at 18 fps (2:3); logic, camera and input run every frame
 // height of the sea's swell above WATER_Z at (x, y): the same sum the water shader draws
 export function waveZ(x, y, t = CLOCK.envTime) {
@@ -101,7 +101,7 @@ export const CLOCK = {
   },
 };
 
-// ---------------------------------------------------------------- procedural noise (deterministic)
+// procedural noise (deterministic)
 export function hash2(x, y, s = 0) {
   let h = (Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) + Math.imul(s | 0, 1442695041)) | 0;
   h = Math.imul(h ^ (h >>> 13), 1274126177);
@@ -121,7 +121,7 @@ export function fbm(x, y, oct = 4, s = 0) {
 // seeded generator for level builds
 export function rng(seed) { let s = (seed >>> 0) || 1; return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; }; }
 
-// ---------------------------------------------------------------- the open sea and the land beyond the old coast
+// the open sea and the land beyond the old coast
 // The island grew: land lobes reach out west, south and east (the northern wreck beach stays open sea),
 // and past them the seabed falls away, 10% darker every hundred yards, until it has no bottom at all.
 export const SEA = { YARD100: 91.44, DARK_R0: 165, LAND_MAX: 175 };
@@ -162,7 +162,7 @@ export function seabed(x, y) {
 }
 export function procHeight(x, y) { const e = extLand(x, y), b = seabed(x, y); return e > b ? e : b; }
 
-// ---------------------------------------------------------------- terrain grid
+// terrain grid
 export const TER = { n: 0, x0: -112, dx: 0.5, H: null };
 export function setGrid(grid, H) { TER.n = grid.n; TER.x0 = grid.x0; TER.dx = grid.dx; TER.H = H; }
 // blend the authored island into the procedural land and sea (rows near the grid edge match the outside exactly)
@@ -215,7 +215,7 @@ export function pathDist(x, y) {
   return best;
 }
 
-// ---------------------------------------------------------------- colliders (circles with a height profile, spatial hash)
+// colliders (circles with a height profile, spatial hash)
 // entry: [x, y, r, tag, active, top, shape, base]
 //   top: height of the collider above its base; base: the ground under its centre
 //   shape 0: a wall you can only get past by being above its top; 1: flat-topped, you can stand on it;

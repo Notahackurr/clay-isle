@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { C, CLOCK, clamp, damp, lerp, wrapDeg, height, setGrid, rand, mergeGrid, GROUND, groundAt, waterAt, ceilAt, darkness, SEA, hash2, TAU, TER } from './core.js';
 import { Ocean } from './ocean.js';
 import { Items } from './items.js';
+import { Survival } from './survival.js';
 import { Maze, Chasm } from './regions.js';
 import { Foe } from './foes.js';
 import { patchChunks, setWeaveTexture, Post, Atmosphere } from './look.js';
@@ -174,6 +175,7 @@ export class Game {
     this.combat = new Combat(this);
     this.items = new Items(this);
     this.items.placeShrine();
+    this.survival = new Survival(this);
     this.player = new Player(this);
     this.player.applyCosmetics();
     this.camrig = new CameraRig(this);
@@ -227,7 +229,7 @@ export class Game {
     this.mode = 'title';
     const body = this.touch
       ? 'Five relics. Three trials, the pit, the golem. Then hold the summit for extraction.\n\nLeft thumb: move (push to the edge to sprint)  ·  Right thumb: drag to look, tap to slash\nSLASH x3 combo  ·  JUMP then SLASH: ground slam  ·  AIM then SLASH fires  ·  slots 1-3 pick blade / ranged / shovel\nSwimming: look and push to steer, JUMP rises, DOWN dives'
-      : 'Five relics. Three trials, the pit, the golem. Then hold the summit for extraction.\n\nWASD move  ·  Mouse look  ·  Space jump  ·  Shift sprint  ·  Ctrl roll  ·  1/2/3 or wheel: blade / ranged / shovel\nClick slash (x3 combo)  ·  Jump + click: ground slam  ·  Right click aim  ·  R quick shot  ·  Q lock  ·  E interact\nSwimming: mouse + W steer in 3D  ·  Space rise  ·  Ctrl / C / X dive';
+      : 'Five relics. Three trials, the pit, the golem. Then hold the summit for extraction.\n\nWASD move  ·  Mouse look  ·  Space jump  ·  Shift sprint  ·  Ctrl roll  ·  1/2/3 or wheel: blade / ranged / shovel\nClick slash (x3 combo)  ·  Jump + click: ground slam  ·  Right click aim  ·  R quick shot  ·  Q lock  ·  E interact\nSwimming: mouse + W steer in 3D  ·  Space rise  ·  Ctrl / C / X dive\nI bag  ·  H eat  ·  T teleport out of caves and chasms  ·  Eat to keep your hearts full; watch your air and your lamp';
     this.hud.showScreen('title', 'Clay Isle', '', body, this.touch ? 'Tap to begin' : 'Click or press Enter');
   }
   start() {
@@ -244,7 +246,7 @@ export class Game {
     if (on && this.mode === 'play') {
       this.mode = 'pause'; this.controls.capture(false);
       this.hud.showScreen('pause', 'Paused', `${this.relics.length} / 5 relics  ·  ${this._fmt(this.playTime)}`,
-        this.touch ? 'Left thumb move · right thumb look/slash · buttons on the right · JUMP rises / DOWN dives in water' : 'WASD move · mouse look · Space jump · Shift sprint · Ctrl roll · 1/2/3 slots\nClick slash · Jump + click slam · Right click aim · R quick shot · Q lock · E interact\nSwim: look + W steer · Space rise · Ctrl/C/X dive',
+        this.touch ? 'Left thumb move · right thumb look/slash · buttons on the right · JUMP rises / DOWN dives in water' : 'WASD move · mouse look · Space jump · Shift sprint · Ctrl roll · 1/2/3 slots\nClick slash · Jump + click slam · Right click aim · R quick shot · Q lock · E interact\nSwim: look + W steer · Space rise · Ctrl/C/X dive\nI bag · H eat · T teleport out',
         this.touch ? 'Tap to resume' : 'Click or Esc to resume');
     } else if (!on && this.mode === 'pause') {
       this.mode = 'play'; this.hud.hideScreen();
@@ -269,11 +271,14 @@ export class Game {
     const inp = this.controls.poll(dt);
     if (this.mode === 'title') { if (inp.pressed.has('start') || inp.pressed.has('jump') || inp.pressed.has('interact')) this.start(); }
     else if ((this.mode === 'play' || this.mode === 'pause') && inp.pressed.has('pause')) this.pause(this.mode === 'play');
-      if (this.mode === 'play' && inp.pressed.has('tpout')) this.teleportOut();
     else if (this.mode === 'pause' && inp.pressed.has('start')) this.pause(false);
+    else if (this.mode === 'play' && inp.pressed.has('tpout')) { if (this.region) this.teleportOut(); else if (!this.controls.keys.has('KeyT')) this.survival.openBag(); }
+    else if (this.mode === 'play' && inp.pressed.has('bag')) this.survival.openBag();
+    else if (this.mode === 'play' && inp.pressed.has('eat')) this.survival.quickEat();
     let gdt = dt;
     if (this.hitstopT > 0) { this.hitstopT -= dt; gdt = dt * 0.08; }
     if (this.mode === 'shop') { this.items.shopInput(inp); this.camrig.update(dt, new Input()); }
+    else if (this.mode === 'bag') { if (this.survival._openF !== this.frames) this.survival.bagInput(inp); this.camrig.update(dt, new Input()); }
     if (this.mode === 'play' || this.mode === 'cine') {
       this.clock += gdt; this.playTime += dt;
       this._caveCd = Math.max(0, this._caveCd - dt);
@@ -294,6 +299,7 @@ export class Game {
         this._wildUpdate(gdt);
       }
       this.items.update(gdt);
+      this.survival.update(gdt);
       this.combat.update(gdt);
       this.camrig.update(dt, inp);
     } else if (this.mode === 'title') {
@@ -306,7 +312,7 @@ export class Game {
     this.fx.update(gdt);
     this._xferUpdate(dt);
     this.atmo.update(this.mode !== 'pause' ? dt : 0);
-    this.audio.update(dt, this._music(), this.atmo.nightK);
+    this.audio.update(dt, this._music(), this.atmo.nightK); this.audio.setDream?.(this.survival.tripK);
     this.hud.update(dt);
     inp.clearEdges();
     this._holdEnd();
@@ -478,6 +484,7 @@ export class Game {
     this.wild = [];
     for (const b of this.combat.bolts) b.m.removeFromParent();
     this.combat.bolts = [];
+    this.survival?.onRegion(R);
     const p = this.player;
     p.lockTarget = null;
     if (R) { const s = R.spawn(); p.teleport(s.x, s.y, s.h, s.z); }
@@ -552,6 +559,7 @@ export class Game {
   }
   markerList() {
     const R = this.region, out = [];
+    out.push(...this.survival.markers());
     if (R) { for (const c of R.chests) if (!c.opened) out.push({ pos: c.pos, kind: c.kind === 'weapon' ? '' : c.kind === 'pearl' ? 'pearl' : 'gem' }); return out; }
     const pp = this.player.pos;
     for (const s of this.ocean.sites.values()) { const c = s.chest; if (!c.opened && c.pos.distanceTo(pp) < 50) out.push({ pos: c.pos, kind: 'pearl' }); }
@@ -658,7 +666,7 @@ export class Game {
     const cp = this.player.checkpoint;
     for (const e of this.enemies) if (e.alive && e.home === 'world' && e.pos.distanceTo(cp) < 10) e.pos.copy(e.origin);
   }
-  onEnemyKilled(e) { this.kills++; if (this.player.lockTarget === e) this.player.lockTarget = null; }
+  onEnemyKilled(e) { this.kills++; this.survival.onKill(e); if (this.player.lockTarget === e) this.player.lockTarget = null; }
   onPlayerHurt(n) { this.hud.hurt(0.6 + 0.2 * n); this.controls.resetAim(); }
   spawnRelic(key, x, y) { this.relicItems.push(new Relic(this, key, x, y)); }
   collectRelic(key, pos) {

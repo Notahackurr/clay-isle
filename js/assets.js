@@ -261,7 +261,7 @@ export class AnimController {
     if (L.length >= 2) {
       const wf = FPS / this.nframes[L[1]] * this.walkRate * clamp(s / Math.max(0.1, this.walkSpeed), 0.55, 1.25);
       let rf = wf;
-      if (L.length === 3) rf = FPS / this.nframes[L[2]] * this.runRate * clamp(s / Math.max(0.1, this.runSpeed), 0.7, 1.2);
+      if (L.length === 3) rf = FPS / this.nframes[L[2]] * this.runRate * clamp(s / Math.max(0.1, this.runSpeed), 0.7, 1.9);
       this.phase = (this.phase + dt * (wf + (rf - wf) * kRun)) % 1;
     }
     if (L.length === 1) this.idleT += dt * this.walkRate * clamp(s / Math.max(0.1, this.walkSpeed), 0.12, 1.4);

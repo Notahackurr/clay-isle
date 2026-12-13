@@ -29,7 +29,7 @@ export const C = {
     height: 1.9, radius: 0.45, walk: 4.4, run: 7.8, accel: 44, air_accel: 16, turn: 17,
     gravity: 26, jump_v: 9.6, coyote: 0.12, buffer: 0.14,
     roll_speed: 11.5, roll_time: 0.62, roll_iframes: [0.05, 0.45], roll_cost: 24,
-    stamina: 100, stamina_regen: 34, sprint_cost: 16, max_hp: 12, inv_time: 1.0,
+    stamina: 200, stamina_regen: 60, sprint_cost: 16, sprint: 15.6, exhaust_k: 0.35, max_hp: 12, inv_time: 1.0,
     slash_dmg: 2, spin_dmg: 3, bolt_dmg: 2, shoot_cd: 0.42,
   },
   MUDLING: { hp: 2.25, big_hp: 6, speed: 2.5, lunge: 9, sight: 16, dmg: 1, big_dmg: 2, height: 1.0 },

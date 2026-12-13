@@ -44,6 +44,41 @@ body:not(.playing) .play-only { display: none !important; }
 #stam { margin-top: 8px; width: 210px; height: 12px; border-radius: 8px; background: #2a1a30; border: 3px solid var(--ink); overflow: hidden; transition: opacity .4s; }
 #stam-fill { height: 100%; background: #5af08c; border-radius: 6px; }
 #stam.tired #stam-fill { background: #f2594c; }
+#stam { position: relative; }
+#stam::after { content: ''; position: absolute; left: 35%; top: 0; bottom: 0; width: 2px; background: rgba(255,244,220,.35); }
+.sbar { margin-top: 6px; width: 210px; height: 12px; border-radius: 8px; background: #1e1426; border: 3px solid var(--ink); position: relative; display: flex; overflow: hidden; }
+.sbar i { height: 100%; border-radius: 6px; }
+.sbar b { position: absolute; left: 6px; top: -1px; font-size: 9px; letter-spacing: .12em; color: rgba(255,255,255,.8); text-shadow: 0 1px 0 #000; }
+.sbar.o2 i { background: linear-gradient(90deg, #5ec8ff, #b9f2ff); }
+.sbar.batt i { background: linear-gradient(90deg, #ffb23a, #ffe36a); }
+.sbar.low { animation: beat .6s infinite; }
+.sbar.low i { background: #f2594c; }
+#tripbadge { margin-top: 6px; font-size: 14px; color: #ffb3e3; text-shadow: 0 0 8px #ff6ec4, 0 1px 2px #000; }
+#foodhint { margin-top: 6px; font-size: 13px; opacity: .85; }
+#toasts { left: calc(18px + env(safe-area-inset-left)); top: 42%; display: flex; flex-direction: column; gap: 4px; }
+.toast { font-size: 15px; font-weight: 700; color: var(--c, #fff); text-shadow: 0 1px 2px #000, 0 0 6px rgba(0,0,0,.6); background: rgba(20,10,26,.45); padding: 3px 10px; border-radius: 8px; border-left: 3px solid var(--c, #fff); transition: opacity .6s, transform .6s; }
+.toast.out { opacity: 0; transform: translateX(-12px); }
+#bag { position: fixed; inset: 0; z-index: 35; display: none; align-items: center; justify-content: center; background: rgba(12,6,18,.6); }
+#bag .panel, #shop .panel { width: min(600px, 94vw); max-height: 90vh; overflow: auto; background: #2a1830; border: 4px solid var(--ink); border-radius: 18px; padding: 18px 20px; box-shadow: 0 10px 0 rgba(0,0,0,.35); }
+#bag .ttl { font-family: Cinzel, Georgia, serif; font-weight: 800; letter-spacing: .06em; font-size: 34px; color: var(--gold); text-align: center; }
+#bag .sub, #shop .sub { text-align: center; opacity: .85; margin: 2px 0 10px; }
+.tabs { display: flex; gap: 6px; justify-content: center; margin-bottom: 8px; }
+.tab { padding: 6px 14px; border-radius: 10px; background: rgba(255,244,220,.07); border: 2px solid transparent; cursor: pointer; font-weight: 700; }
+.tab.on { border-color: var(--gold); background: rgba(255,204,90,.2); color: var(--gold); }
+#bag .row, #shop .row { display: flex; justify-content: space-between; align-items: center; padding: 9px 14px; margin: 5px 0; border-radius: 10px; background: rgba(255,244,220,.06); border: 2px solid transparent; cursor: pointer; font-size: 17px; }
+#bag .row small, #shop .row small { display: block; font-size: 12px; opacity: .7; margin-top: 2px; }
+#shop .row small b { font-weight: 600; margin-right: 8px; }
+#shop .row small b.ok { color: #8cf09a; } #shop .row small b.no { color: #ff9a8a; }
+#bag .row em { font-style: normal; color: #9ff0ff; }
+#bag .row.sel { border-color: var(--gold); background: rgba(255,204,90,.16); }
+#bag .none { text-align: center; opacity: .7; padding: 18px; }
+#bag .msg { text-align: center; margin-top: 10px; opacity: .85; }
+#bag .close { margin: 12px auto 0; width: 140px; text-align: center; padding: 8px; border-radius: 10px; background: rgba(255,204,90,.75); color: var(--ink); cursor: pointer; font-weight: 700; }
+[data-btn=bag], [data-btn=eat] { bottom: calc(16px + env(safe-area-inset-bottom)); top: auto; width: 54px; height: 54px; font-size: 12px; }
+[data-btn=bag] { left: calc(80px + env(safe-area-inset-left)); }
+[data-btn=eat] { left: calc(144px + env(safe-area-inset-left)); }
+body.dreaming #tripbadge { animation: tpulse 1.6s ease-in-out infinite; }
+@keyframes tpulse { 50% { opacity: .55; } }
 #relics { margin-top: 10px; display: flex; gap: 6px; }
 .relic { width: 40px; height: 40px; opacity: .28; filter: grayscale(1) brightness(.7); transition: all .3s; }
 .relic.got { opacity: 1; filter: drop-shadow(0 0 6px rgba(255,210,120,.8)); }
@@ -69,6 +104,8 @@ body:not(.playing) .play-only { display: none !important; }
 .mk i { width: 18px; height: 18px; transform: rotate(45deg); border: 3px solid var(--ink); background: #ffcf5a; box-shadow: 0 0 10px #ffcf5a; margin-bottom: 4px; animation: mkpulse 1.4s ease-in-out infinite; }
 .mk.gem i { background: #7ee8ff; box-shadow: 0 0 10px #7ee8ff; }
 .mk.pearl i { background: #ffe9f6; box-shadow: 0 0 10px #ffc8ec; border-radius: 50%; }
+.mk.cell i { background: #ffe066; box-shadow: 0 0 12px #ffd23a; border-radius: 4px; }
+.mk.dream i { background: #ff9ed8; box-shadow: 0 0 12px #ff7ac8; border-radius: 50%; width: 13px; height: 13px; }
 .mk.edge { opacity: .75; }
 .mk.edge i { width: 14px; height: 14px; }
 @keyframes mkpulse { 50% { transform: rotate(45deg) scale(1.18); } }
@@ -181,6 +218,8 @@ body.cine #hotbar { display: none; }
   <div class="btn R" data-btn="sprint">SPRINT</div>
   <div class="btn R" data-btn="interact" data-label="GO"></div>
   <div class="btn" data-btn="pause">II</div>
+  <div class="btn" data-btn="bag">BAG</div>
+  <div class="btn" data-btn="eat">EAT</div>
 </div>
 
 <div id="screen"><div id="s-title" class="txt"></div><div id="s-sub" class="txt"></div><div id="s-body" class="txt"></div><div id="s-hint" class="txt"></div></div>

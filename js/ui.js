@@ -211,7 +211,7 @@ export class Audio {
       if (!this.buf[n]) continue;
       const src = this.ctx.createBufferSource(); src.buffer = this.buf[n]; src.loop = true;
       const g = this.ctx.createGain(); g.gain.value = 0; src.connect(g); g.connect(this.master); src.start();
-      this.loops[n] = { g, v: 0 };
+      this.loops[n] = { g, v: 0, src };
     }
     this.ready = true;
   }
@@ -239,6 +239,32 @@ export class Audio {
     }
     this.rum.v += (k - this.rum.v) * 0.05;
     this.rum.g.gain.value = this.rum.v * 0.9 * this.vol.sfx;
+  }
+  // dreamy: music slows and drops a little while the pink mist lasts
+  setDream(k) { if (!this.ready) return; for (const L of Object.values(this.loops)) L.src.playbackRate.value = 1 - 0.14 * k; }
+  // a maniacal laugh from the dark: formant-filtered saw bursts that speed up and climb, then one long falling howl
+  laugh(pitch = 1) {
+    if (!this.ready || this.muted) return;
+    const c = this.ctx, t0 = c.currentTime + 0.05, out = c.createGain(); out.gain.value = 0.55 * this.vol.sfx;
+    const sh = c.createWaveShaper(), curve = new Float32Array(256); for (let i = 0; i < 256; i++) { const x = i / 128 - 1; curve[i] = Math.tanh(x * 3.5); } sh.curve = curve;
+    const bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 820 * pitch; bp.Q.value = 2.5;
+    const bp2 = c.createBiquadFilter(); bp2.type = 'bandpass'; bp2.frequency.value = 1700 * pitch; bp2.Q.value = 4;
+    const mix = c.createGain(); bp.connect(mix); bp2.connect(mix); mix.connect(sh); sh.connect(out); out.connect(this.master);
+    let t = t0;
+    for (let i = 0; i < 13; i++) {
+      const d = 0.17 * Math.pow(0.95, i), o = c.createOscillator(), o2 = c.createOscillator(), g = c.createGain();
+      o.type = 'sawtooth'; o2.type = 'square';
+      const f = (150 + i * 9 + (i % 2) * 40) * pitch;
+      o.frequency.setValueAtTime(f * 1.25, t); o.frequency.exponentialRampToValueAtTime(f, t + d * 0.8);
+      o2.frequency.setValueAtTime(f * 0.5, t);
+      g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.7, t + 0.02); g.gain.exponentialRampToValueAtTime(0.01, t + d * 0.85);
+      o.connect(g); o2.connect(g); g.connect(bp); g.connect(bp2); o.start(t); o2.start(t); o.stop(t + d); o2.stop(t + d);
+      t += d;
+    }
+    const o = c.createOscillator(), g = c.createGain(); o.type = 'sawtooth';
+    o.frequency.setValueAtTime(330 * pitch, t); o.frequency.exponentialRampToValueAtTime(70 * pitch, t + 1.6);
+    g.gain.setValueAtTime(0.7, t); g.gain.exponentialRampToValueAtTime(0.01, t + 1.7);
+    o.connect(g); g.connect(bp); g.connect(bp2); o.start(t); o.stop(t + 1.8);
   }
   setMuted(m) { this.muted = m; if (this.master) this.master.gain.value = m ? 0 : 1; }
   update(dt, music, nightK) {
@@ -316,10 +342,10 @@ export class HUD {
     document.body.classList.toggle('playing', playing);
     document.body.classList.toggle('cine', g.mode === 'cine');
     // hearts
-    const hp = Math.max(0, p.hp);
+    const hp = Math.ceil(Math.max(0, p.hp) - 1e-6);
     if (hp !== this.hpShown || p.maxHp !== this.maxShown) {
       this.maxShown = p.maxHp;
-      if (this.hpShown != null && hp < this.hpShown) this.pulse = 1;
+      if (this.hpShown != null && hp < this.hpShown && p.inv > 0) this.pulse = 1;
       this.hpShown = hp;
       let h = '';
       for (let i = 0; i < p.maxHp / 2; i++) { const v = Math.ceil(clamp(hp - i * 2, 0, 2)); h += `<i class="heart h${v}"></i>`; }
@@ -333,8 +359,9 @@ export class HUD {
     document.body.classList.toggle('shop', g.mode === 'shop');
     this.stamK += (k - this.stamK) * Math.min(1, dt * 12);
     this.stamFill.style.width = (this.stamK * 100).toFixed(1) + '%';
-    this.stam.classList.toggle('tired', p.staminaLock > 0);
-    this.stam.style.opacity = k < 0.999 || p.staminaLock > 0 ? 1 : 0;
+    this.stam.classList.toggle('tired', p.staminaLock > 0 || !!p.exhausted);
+    this.stam.style.opacity = k < 0.995 || p.exhausted ? 1 : 0.35;
+    g.survival?.hud(dt);
     // objective / timer / clock
     this.obj.textContent = g.objective();
     const tl = g.activeTimer();
@@ -407,6 +434,8 @@ export class HUD {
       const [x, y] = xy(0, 0);
       c.fillStyle = g.summit.open ? '#ff6a4a' : 'rgba(150,120,200,0.8)'; c.beginPath(); c.arc(x, y, 6, 0, Math.PI * 2); c.fill(); c.stroke();
     }
+    const sp = g.items.shrinePos;
+    if (sp) { const [x, y] = xy(sp.x, sp.y); c.save(); c.translate(x, y); c.rotate(Math.PI / 4); c.fillStyle = '#ffcc5a'; c.strokeStyle = '#1a0f1e'; c.lineWidth = 2.5; c.fillRect(-5.5, -5.5, 11, 11); c.strokeRect(-5.5, -5.5, 11, 11); c.restore(); c.fillStyle = '#1a0f1e'; c.font = '700 9px sans-serif'; c.textAlign = 'center'; c.fillText('$', x, y + 3); }
     for (const e of g.enemies) if (e.alive && e.pos.distanceTo(g.player.pos) < 30) { const [x, y] = xy(e.pos.x, e.pos.y); c.fillStyle = '#c0703a'; c.fillRect(x - 2, y - 2, 4, 4); }
     const p = g.player, [px, py] = xy(p.pos.x, p.pos.y);
     c.translate(px, py); c.rotate(-p.visH * Math.PI / 180);
@@ -435,6 +464,7 @@ export class HUD {
       for (const f of g.wild || []) if (f.alive) dot(f.pos.x, f.pos.y, '#ff5a4a', 2.5);
       // arrow back toward the island
       const a = Math.atan2(-p.y, -p.x), r = S / 2 - 12;
+      const sp = g.items.shrinePos; if (sp) { const b = Math.atan2(sp.y - p.y, sp.x - p.x), r2 = S / 2 - 22; c.fillStyle = '#ffcc5a'; c.save(); c.translate(S / 2 + Math.cos(b) * r2, S / 2 - Math.sin(b) * r2); c.rotate(Math.PI / 4); c.fillRect(-4, -4, 8, 8); c.restore(); }
       c.fillStyle = '#ffe4a8'; c.beginPath(); c.arc(S / 2 + Math.cos(a) * r, S / 2 - Math.sin(a) * r, 5, 0, Math.PI * 2); c.fill();
     }
     c.translate(S / 2, S / 2); c.rotate(-g.player.visH * Math.PI / 180);

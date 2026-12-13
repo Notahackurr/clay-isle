@@ -232,7 +232,7 @@ export class Ocean {
         const x = p.x + Math.cos(a) * d, y = p.y + Math.sin(a) * d, gz = g.ground(x, y, 0), wz = g.waterZ(x, y);
         if (wz - gz < 3) continue;
         sc.c.set(x, y, clamp(p.z + rand(-3, 3), gz + 1.5, wz - 1.2)); sc.on = true;
-        for (const f of sc.fish) f.rig.root.visible = true;
+        for (const f of sc.fish) f.rig.root.visible = !(f.goneT > 0);
       }
       sc.t += dt;
       const ang = sc.t * 0.35 + si * 1.3;
@@ -252,6 +252,9 @@ export class Ocean {
         o.rotation.set(0, 0, f.yaw); o.scale.setScalar(f.s);
         f.rig.speed(clamp(spd / 2.4, 0.6, 1.8) * (flee ? 1.8 : 1));
         f.rig.update(dt);
+        // swim into a fish to catch it; it comes back to the school a little later
+        if (f.goneT > 0) { f.goneT -= dt; o.visible = false; if (f.goneT <= 0) o.visible = true; continue; }
+        if (g.player.state === 'swim' && Math.hypot(o.position.x - p.x, o.position.y - p.y, o.position.z - p.z - 0.9) < 1.35) { f.goneT = 40; o.visible = false; g.survival?.catchFish(o.position.clone()); }
       }
     }
   }

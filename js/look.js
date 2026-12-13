@@ -268,7 +268,7 @@ void main() { vec3 c = texture2D(src, vUv).rgb * 0.2270270270;
 const FINAL_FS = `uniform sampler2D tex; uniform sampler2D bloom1; uniform sampler2D bloom2; uniform sampler2D depth_tex;
 uniform float bloom_k; uniform float grain_k; uniform float vignette_k; uniform float letterbox; uniform float pillar; uniform float fade; uniform float flash; uniform vec3 grade;
 uniform float sat_k; uniform float split_k; uniform float contrast_k; uniform float env_time; uniform vec2 texel; uniform float ink_k;
-uniform float cam_near; uniform float cam_far; varying vec2 vUv;
+uniform float cam_near; uniform float cam_far; uniform float trip; varying vec2 vUv;
 vec3 filmic(vec3 c) { c = max(vec3(0.0), c - vec3(0.004)); return (c * (6.2 * c + 0.5)) / (c * (6.2 * c + 1.7) + 0.06); }
 float lin_depth(vec2 uv) { float z = texture2D(depth_tex, uv).r * 2.0 - 1.0; return 2.0 * cam_near * cam_far / (cam_far + cam_near - z * (cam_far - cam_near)); }
 float ink(vec2 uv) { float dc = lin_depth(uv);
@@ -277,11 +277,19 @@ float ink(vec2 uv) { float dc = lin_depth(uv);
   float lap = abs(dl + dr - 2.0 * dc) + abs(du + dd - 2.0 * dc);
   return smoothstep(0.035, 0.09, lap / dc) * (1.0 - smoothstep(45.0, 120.0, dc)); }
 float rnd(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233)) + env_time * 7.13) * 43758.5453); }
+float vn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  float a = fract(sin(dot(i, vec2(127.1, 311.7))) * 43758.5), b = fract(sin(dot(i + vec2(1.0, 0.0), vec2(127.1, 311.7))) * 43758.5);
+  float c2 = fract(sin(dot(i + vec2(0.0, 1.0), vec2(127.1, 311.7))) * 43758.5), d = fract(sin(dot(i + vec2(1.0, 1.0), vec2(127.1, 311.7))) * 43758.5);
+  return mix(mix(a, b, f.x), mix(c2, d, f.x), f.y); }
 void main() {
-  vec3 c = texture2D(tex, vUv).rgb;
+  // the pink dream: the world wobbles like jelly
+  vec2 uv = vUv;
+  if (trip > 0.001) uv += trip * 0.007 * vec2(sin(vUv.y * 17.0 + env_time * 1.3) + 0.5 * sin(vUv.x * 9.0 - env_time * 0.7), cos(vUv.x * 13.0 + env_time * 1.1));
+  vec3 c = texture2D(tex, uv).rgb;
   if (!(dot(c, vec3(1.0)) < 6.0e4)) c = vec3(0.0);
-  if (ink_k > 0.001) { float e = ink(vUv) * ink_k; c = mix(c, c * 0.16 + vec3(0.012, 0.007, 0.004), e); }
-  c += (texture2D(bloom1, vUv).rgb * 0.55 + texture2D(bloom2, vUv).rgb * 0.75) * bloom_k;
+  float ik = ink_k * (1.0 - 0.75 * trip);
+  if (ik > 0.001) { float e = ink(uv) * ik; c = mix(c, c * 0.16 + vec3(0.012, 0.007, 0.004), e); }
+  c += (texture2D(bloom1, uv).rgb * 0.55 + texture2D(bloom2, uv).rgb * 0.75) * bloom_k * (1.0 + 1.6 * trip);
   c *= grade;
   vec3 o = filmic(c);
   float l = dot(o, vec3(0.299, 0.587, 0.114));
@@ -291,6 +299,16 @@ void main() {
   o = clamp(o, 0.0, 1.0);
   o = mix(o, o * o * (3.0 - 2.0 * o), contrast_k);
   o = o * 0.98 + vec3(0.010, 0.004, 0.022);
+  if (trip > 0.001) {
+    // pinkscale, soft and fluffy: pastel ramp, lifted blacks, a cotton-candy blotch texture and a glowing haze
+    float L = dot(o, vec3(0.299, 0.587, 0.114));
+    vec3 pink = mix(vec3(0.42, 0.16, 0.38), vec3(1.0, 0.66, 0.88), smoothstep(0.0, 0.8, L)) + vec3(0.25, 0.22, 0.24) * smoothstep(0.7, 1.0, L);
+    float fl = vn(uv * vec2(42.0, 26.0) + env_time * 0.05) * 0.6 + vn(uv * vec2(9.0, 6.0) - env_time * 0.03) * 0.4;
+    pink *= 0.93 + 0.14 * fl;
+    pink += (texture2D(bloom2, uv).rgb + texture2D(bloom1, uv).rgb) * vec3(0.5, 0.25, 0.42) * 0.6;
+    pink = mix(pink, vec3(1.0, 0.8, 0.93), 0.18);
+    o = mix(o, clamp(pink, 0.0, 1.0), trip * 0.9);
+  }
   vec2 q = vUv - 0.5;
   o *= 1.0 - vignette_k * dot(q, q) * 1.6;
   o += (rnd(vUv * 731.0) - 0.5) * grain_k;
@@ -314,7 +332,7 @@ export class Post {
       tex: { value: null }, bloom1: { value: null }, bloom2: { value: null }, depth_tex: { value: null },
       bloom_k: { value: 0.8 }, grain_k: { value: 0.032 }, vignette_k: { value: 0.9 }, letterbox: { value: 0 }, pillar: { value: 0 }, fade: { value: 0 }, flash: { value: 0 },
       grade: { value: new THREE.Vector3(1, 1, 1) }, sat_k: { value: 1.08 }, split_k: { value: 0.45 }, contrast_k: { value: 0.32 },
-      env_time: { value: 0 }, texel: { value: new THREE.Vector2() }, ink_k: { value: 0.55 }, cam_near: { value: 0.15 }, cam_far: { value: 1200 },
+      env_time: { value: 0 }, texel: { value: new THREE.Vector2() }, ink_k: { value: 0.55 }, cam_near: { value: 0.15 }, cam_far: { value: 1200 }, trip: { value: 0 },
     };
     this.mFinal = mk(FINAL_FS, this.u);
     this.w = this.h = 0;
@@ -571,12 +589,15 @@ export class Atmosphere {
       const fw = g.player.forward();
       // hung ahead and above, so it lights the way rather than blowing out Antler-1
       g.lamp.position.set(pp.x + fw.x * 2.6, pp.y + fw.y * 2.6, pp.z + 2.4);
-      g.lamp.intensity = this.lampK * (R ? R.lampPower : 60) * 0.24;
+      g.lamp.intensity = this.lampK * (R ? R.lampPower : 60) * 0.24 * (g.survival ? g.survival.lampK() : 1);
       g.lamp.distance = R ? 26 : 22;
     }
     // post
     const pu = g.post.u;
     if (g.camUnder) pu.grade.value.set(0.82, 1.0, 1.12); else pu.grade.value.set(0.99, 1.0, 1.01 + 0.06 * nk);
+    const S = g.survival, bk = S ? S.blackK : 0;
+    if (bk > 0.001) { pu.grade.value.multiplyScalar(1 - 0.93 * bk); for (const pl of this.pool) pl.intensity *= 1 - bk; }   // the lamp is dead: pitch black
+    pu.trip.value = S ? S.tripK : 0;
     pu.flash.value = this.mood.flash; pu.env_time.value = CLOCK.envTime;
   }
 }

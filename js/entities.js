@@ -26,7 +26,7 @@ const SHOOT_YAW = -90;
 const FALL_SAFE = 7;
 // melee models: axis from grip end to tip in the normalised model, and where along it the hand closes
 const MELEE_MOUNT = { sword: [V(1, 0, 0), 0.11], csword: [V(0, 0, -1), 0.1], shovel: [V(-1, 0, -1).normalize(), 0.12] };
-const SWIM = { speed: 4.6, sprint: 7.6, surf: 1.3 };
+const SWIM = { speed: 4.6, sprint: 15.2, surf: 1.3 };
 
 // the crystal sword model stands in a little display base at its tip: fold those vertices into the point
 function trimBase(root, zCut) {
@@ -193,6 +193,9 @@ export class Player {
     this.inv = Math.max(0, this.inv - dt); this.shootCd = Math.max(0, this.shootCd - dt);
     this.jbuf = Math.max(0, this.jbuf - dt); this.coyote = Math.max(0, this.coyote - dt);
     this.staminaLock = Math.max(0, this.staminaLock - dt);
+    // once emptied, sprinting waits until the bar has refilled a third: no more stutter at the bottom
+    if (this.exhausted && this.stamina >= P.stamina * P.exhaust_k) this.exhausted = false;
+    if (['climb', 'mantle', 'cine', 'dead'].includes(this.state)) this.stamina = Math.min(P.stamina, this.stamina + P.stamina_regen * 0.6 * dt);
     if (this.state === 'cine') { this._integrate(dt, V(), 0, true); this._visual(dt); return; }
     if (this.state === 'dead') { this._dead(dt); this._visual(dt); return; }
     const cam = g.camrig, f = cam.forward(), r = cam.right();
@@ -214,7 +217,7 @@ export class Player {
     if (this.abuf && (this.abuf.t -= dt) <= 0) this.abuf = null;
     const want = (a) => inp.pressed.has(a) || (this.abuf && this.abuf.a === a);
     if (inp.released.has('jump') && this.vz > 0 && !this.jumpCut && this.state === 'move' && !this.onGround) { this.vz *= 0.55; this.jumpCut = true; }
-    const sprinting = inp.held.has('sprint') && wl > 0.3 && (this.onGround || this.state === 'swim') && this.stamina > 1 && this.staminaLock <= 0 && (this.state === 'move' || this.state === 'swim');
+    const sprinting = inp.held.has('sprint') && wl > 0.3 && (this.onGround || this.state === 'swim') && this.stamina > 1 && this.staminaLock <= 0 && !this.exhausted && (this.state === 'move' || this.state === 'swim');
     this.sprintK = damp(this.sprintK, sprinting ? 1 : 0, 5, dt);
     const slot = g.items ? g.items.slot : 'melee', rdef = ITEMS[this.rangedId] || ITEMS.crossbow;
     const st = this.state;
@@ -232,7 +235,7 @@ export class Player {
       else if (want('attack') && slot === 'melee') { this.abuf = null; this._startSlash(wish, wl, false); }
       else if (this.jbuf > 0 && (this.onGround || this.coyote > 0)) this._jump();
       if (this.state === 'move') {
-        const spd = (sprinting ? P.run : P.walk) * wl;
+        const spd = (sprinting ? P.sprint : P.walk) * wl;
         if (wl > 0.05) wantV = wish.clone().multiplyScalar(spd / Math.max(wl, 1e-3));
         if (wl > 0.05) {
           if (this.lockTarget) { const d = this.lockTarget.lockPoint().sub(this.pos); this.h = approachAngle(this.h, headingOf(d.x, d.y), P.turn, dt); }
@@ -334,7 +337,7 @@ export class Player {
     }
     if (this.state !== 'spin') { this.spinVis = damp(this.spinVis, this.spinVis < 180 ? 0 : 360, 12, dt); if (this.spinVis > 359) this.spinVis = 0; }
     if (this.state !== 'aim') { this.aiming = false; this.aimReady = 0; }
-    if (sprinting) { this.stamina = Math.max(0, this.stamina - P.sprint_cost * dt); if (this.stamina <= 0) this.staminaLock = 1.2; }
+    if (sprinting) { this.stamina = Math.max(0, this.stamina - P.sprint_cost * dt); if (this.stamina <= 1.5) { this.staminaLock = 0.6; this.exhausted = true; } }
     else if (this.state !== 'roll') this.stamina = Math.min(P.stamina, this.stamina + P.stamina_regen * dt * (this.state !== 'move' ? 0.6 : 1));
     this._integrate(dt, wantV, cap);
     this._visual(dt);
@@ -369,7 +372,7 @@ export class Player {
     if (lift > 0) this.vz = Math.max(this.vz, lift);
     const nearSurf = this.pos.z > ceil - 0.9 && wz < 1e3;
     if (up === 0 && nearSurf && Math.abs(w3.z) < 0.2) this.vz += (ceil - this.pos.z) * 14 * dt;   // bob at the surface
-    if (sprinting) { this.stamina = Math.max(0, this.stamina - P.sprint_cost * 0.8 * dt); if (this.stamina <= 0) this.staminaLock = 1.2; }
+    if (sprinting) { this.stamina = Math.max(0, this.stamina - P.sprint_cost * 0.8 * dt); if (this.stamina <= 1.5) { this.staminaLock = 0.6; this.exhausted = true; } }
     else this.stamina = Math.min(P.stamina, this.stamina + P.stamina_regen * 0.7 * dt);
     // underwater blade: a quick slash still works
     if (want('attack') && !this.anim.busy('melee')) {
@@ -381,7 +384,9 @@ export class Player {
     if (this.inv <= 0 && this.knock.lengthSq() < 0.01) this.knock.set(0, 0, 0);
     const mv = this.vel.clone().add(this.knock).multiplyScalar(dt);
     this.knock.multiplyScalar(Math.exp(-dt * 6));
-    let [nx, ny] = g.pushXY(this.pos.x + mv.x, this.pos.y + mv.y, this.pos.z, P.radius);
+    let nx = this.pos.x, ny = this.pos.y;
+    const nSub = Math.max(1, Math.ceil(Math.hypot(mv.x, mv.y) / 0.3));
+    for (let i = 0; i < nSub; i++) [nx, ny] = g.pushXY(nx + mv.x / nSub, ny + mv.y / nSub, this.pos.z, P.radius);
     this.pos.x = nx; this.pos.y = ny;
     this.pos.z += this.vz * dt;
     const g2 = g.ground(nx, ny, this.pos.z + 0.6), c2 = Math.min(sea(nx, ny) - SWIM.surf, g.ceil(nx, ny, this.pos.z) - 1.7);
@@ -447,7 +452,7 @@ export class Player {
   }
 
   _spend(cost) {
-    if (this.stamina >= cost * 0.5 && this.staminaLock <= 0) { this.stamina = Math.max(0, this.stamina - cost); if (this.stamina <= 0) this.staminaLock = 0.8; return true; }
+    if (this.stamina >= cost * 0.5 && this.staminaLock <= 0) { this.stamina = Math.max(0, this.stamina - cost); if (this.stamina <= 0) { this.staminaLock = 0.8; this.exhausted = true; } return true; }
     return false;
   }
   _toMove() { this.setState('move'); this.comboQueued = false; }
@@ -609,7 +614,7 @@ export class Player {
   }
   respawn() {
     this.squash.rotation.x = 0; this.squash.position.z = 0;
-    this.hp = this.maxHp; this.stamina = P.stamina; this.inv = 1.5;
+    this.hp = this.maxHp; this.stamina = P.stamina; this.exhausted = false; this.inv = 1.5;
     this.anim.stop(0.1);
     const R = this.g.region;
     if (R) { const s = R.spawn(); this.teleport(s.x, s.y, s.h, s.z); }
@@ -637,8 +642,10 @@ export class Player {
     const slow = depth > 0.15 && this.onGround ? 0.55 : 1;
     const move = this.vel.clone().multiplyScalar(slow).add(this.knock).multiplyScalar(dt);
     this.knock.multiplyScalar(Math.exp(-dt * 6));
-    let nx = this.pos.x + move.x, ny = this.pos.y + move.y;
-    [nx, ny] = g.pushXY(nx, ny, this.pos.z, P.radius);
+    let nx = this.pos.x, ny = this.pos.y;
+    // substep fast moves so a full sprint can never skip through a thin trunk or spire
+    const nSub = Math.max(1, Math.ceil(Math.hypot(move.x, move.y) / 0.3));
+    for (let i = 0; i < nSub; i++) [nx, ny] = g.pushXY(nx + move.x / nSub, ny + move.y / nSub, this.pos.z, P.radius);
     if (!cine) [nx, ny] = this._ledgeBlock(nx, ny);
     this.pos.x = nx; this.pos.y = ny;
     this.vz -= P.gravity * (g.region?.gravityK ?? 1) * dt;

@@ -1,8 +1,9 @@
-// Inventory, weapons, crystal-gem currency, treasure chests, the summit Gem Shrine shop and cosmetics.
+// Inventory, weapons, crystal-gem currency, treasure chests, the summit Exchange Post (trade + craft) and cosmetics.
 // Inventory, gems and opened chests persist in localStorage between runs.
 import * as THREE from 'three';
 import { C, height, rand, clamp, pathDist } from './core.js';
 import { node, colorScale } from './assets.js';
+import { RECIPES, nameOf } from './survival.js';
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const KEY = 'clayIsle.save.v2';
@@ -21,6 +22,9 @@ export const ITEMS = {
   fur_moss:  { kind: 'fur', name: 'Moss Fur', tint: [0.8, 1.18, 0.74] },
   fur_night: { kind: 'fur', name: 'Midnight Fur', tint: [0.55, 0.55, 0.85] },
   fur_gold:  { kind: 'fur', name: 'Gilded Fur', tint: [1.4, 1.18, 0.6] },
+  fur_dream: { kind: 'fur', name: 'Dreamfluff Fur', tint: [1.35, 0.86, 1.22] },
+  fur_coral: { kind: 'fur', name: 'Coral Fur', tint: [1.3, 0.74, 0.7] },
+  fur_abyss: { kind: 'fur', name: 'Abyssal Fur', tint: [0.5, 0.95, 0.92] },
   heart:     { kind: 'upgrade', name: 'Kiln Heart Shard (+1 heart)' },
 };
 export const SHOP = [
@@ -109,8 +113,9 @@ export class Items {
     if (c.kind === 'weapon') {
       const next = MAZE_PRIZES.find((id) => !this.has(id));
       if (next) { this.grant(next); this.s.prizes++; this.save(); }
-      else { this.dropGem(c.pos, 14); g.banner('Crystal', 'Spend it at the shrine on the summit.', 3); }
+      else { this.dropGem(c.pos, 14); g.banner('Crystal', 'Spend it at the Exchange Post on the summit.', 3); }
       this.dropGem(c.pos, 4);
+      g.survival?.chestLoot(c.kind);
     } else if (c.kind === 'pearl') {
       this.s.pearls = (this.s.pearls || 0) + 1;
       const n = this.s.pearls % 3;
@@ -118,9 +123,11 @@ export class Items {
       else g.banner('Sunken pearl', `${n} of 3 toward a new heart`, 2.4);
       this.save(); this._hud?.();
       this.dropGem(c.pos, 6 + Math.floor(Math.random() * 5));
+      g.survival?.chestLoot(c.kind);
     } else {
       const layer = g.region?.layer || 0;
       this.dropGem(c.pos, 4 + Math.floor(Math.random() * 5) + layer * 2);
+      g.survival?.chestLoot(c.kind);
     }
   }
 
@@ -156,13 +163,18 @@ export class Items {
     g.atmo.addLantern([x, y, z + 3.2]);
   }
   nearShrine() { const p = this.g.player.pos, s = this.shrinePos; return s && Math.hypot(p.x - s.x, p.y - s.y) < 3.4 && Math.abs(p.z - s.z) < 3; }
-  prompt() { return this.nearShrine() ? 'Gem Shrine' : null; }
+  prompt() { return this.nearShrine() ? 'Exchange Post: trade and craft' : null; }
   interact() { if (!this.nearShrine()) return false; this.openShop(); return true; }
   openShop() {
-    this.shopOpen = true; this.g.mode = 'shop'; this.g.controls.capture(false); this.sel = 0; this._shop(); this.shopEl.style.display = 'flex';
+    this.shopOpen = true; this.g.mode = 'shop'; this.g.controls.capture(false); this.sel = 0; this.tab = this.tab || 0; this._shop(); this.shopEl.style.display = 'flex';
     this.g.audio.play('ok', 0.6);
   }
   closeShop() { this.shopOpen = false; this.shopEl.style.display = 'none'; this.g.mode = 'play'; if (!this.g.touch) this.g.renderer.domElement.requestPointerLock?.(); }
+  _list() { return this.tab === 1 ? RECIPES : SHOP; }
+  act(i) {
+    if (this.tab !== 1) return this.buy(i);
+    this.shopMsg = this.g.survival.craft(RECIPES[i]); this._hud(); this._shop();
+  }
   buy(i) {
     const [id, cost] = SHOP[i], it = ITEMS[id];
     const owned = it.kind === 'upgrade' ? this.s.hearts >= 3 : this.has(id);
@@ -180,9 +192,11 @@ export class Items {
     this.g.audio.play('chime', 0.8); this.g.atmo.flash(0.2);
   }
   shopInput(inp) {
-    if (inp.pressed.has('up')) { this.sel = (this.sel + SHOP.length - 1) % SHOP.length; this._shop(); }
-    if (inp.pressed.has('down')) { this.sel = (this.sel + 1) % SHOP.length; this._shop(); }
-    if (inp.pressed.has('jump') || inp.pressed.has('interact') || inp.pressed.has('start')) this.buy(this.sel);
+    const n = this._list().length;
+    if (inp.pressed.has('up')) { this.sel = (this.sel + n - 1) % n; this._shop(); }
+    if (inp.pressed.has('down')) { this.sel = (this.sel + 1) % n; this._shop(); }
+    if (inp.pressed.has('prev') || inp.pressed.has('next')) { this.tab = 1 - this.tab; this.sel = 0; this._shop(); }
+    if (inp.pressed.has('jump') || inp.pressed.has('interact') || inp.pressed.has('start')) this.act(this.sel);
     if (inp.pressed.has('roll') || inp.pressed.has('pause')) this.closeShop();
   }
 
@@ -203,7 +217,8 @@ export class Items {
     this.shopEl = document.createElement('div'); this.shopEl.id = 'shop';
     document.body.appendChild(this.shopEl);
     this.shopEl.addEventListener('click', (e) => {
-      const row = e.target.closest('[data-i]'); if (row) { this.sel = +row.dataset.i; this.buy(this.sel); }
+      const tb = e.target.closest('[data-tab]'); if (tb) { this.tab = +tb.dataset.tab; this.sel = 0; this._shop(); return; }
+      const row = e.target.closest('[data-i]'); if (row) { this.sel = +row.dataset.i; this.act(this.sel); }
       if (e.target.closest('.close')) this.closeShop();
     });
     addEventListener('keydown', (e) => {
@@ -211,9 +226,11 @@ export class Items {
         if (this.g.mode === 'play' && !this.g.hud?.dbgOn && ['Digit1', 'Digit2', 'Digit3'].includes(e.code)) this.select(SLOTS[+e.code.slice(5) - 1]);
         return;
       }
-      if (e.code === 'ArrowUp' || e.code === 'KeyW') { this.sel = (this.sel + SHOP.length - 1) % SHOP.length; this._shop(); }
-      else if (e.code === 'ArrowDown' || e.code === 'KeyS') { this.sel = (this.sel + 1) % SHOP.length; this._shop(); }
-      else if (e.code === 'Enter' || e.code === 'Space') this.buy(this.sel);
+      const n = this._list().length;
+      if (e.code === 'ArrowUp' || e.code === 'KeyW') { this.sel = (this.sel + n - 1) % n; this._shop(); }
+      else if (e.code === 'ArrowDown' || e.code === 'KeyS') { this.sel = (this.sel + 1) % n; this._shop(); }
+      else if (['ArrowLeft', 'ArrowRight', 'KeyA', 'KeyD', 'Tab'].includes(e.code)) { this.tab = 1 - this.tab; this.sel = 0; this._shop(); }
+      else if (e.code === 'Enter' || e.code === 'Space') this.act(this.sel);
       else if (e.code === 'Escape' || e.code === 'KeyE') this.closeShop();
       e.preventDefault(); e.stopImmediatePropagation();
     }, true);
@@ -231,6 +248,20 @@ export class Items {
     if (ab) ab.textContent = this.slot === 'tool' ? 'DIG' : this.slot === 'ranged' ? 'FIRE' : 'SLASH';
   }
   _shop() {
+    const tabs = `<div class="tabs"><div class="tab${this.tab !== 1 ? ' on' : ''}" data-tab="0">Trade</div><div class="tab${this.tab === 1 ? ' on' : ''}" data-tab="1">Craft</div></div>`;
+    const S = this.g.survival;
+    if (this.tab === 1 && S) {
+      const rows = RECIPES.map((r, i) => {
+        const ok = S.canCraft(r), owned = ITEMS[r.out] && this.has(r.out);
+        const need = Object.entries(r.need).map(([id, n]) => `<b class="${S.count(id) >= n ? 'ok' : 'no'}">${nameOf(id)} ${S.count(id)}/${n}</b>`).join(' ');
+        const have = !ITEMS[r.out] ? ` (have ${S.count(r.out)})` : '';
+        return `<div class="row${i === this.sel ? ' sel' : ''}${owned ? ' own' : ''}${!ok && !owned ? ' poor' : ''}" data-i="${i}"><span>${nameOf(r.out)}${have}<small>${need}</small></span><em>${owned ? 'OWNED' : ok ? 'CRAFT' : '—'}</em></div>`;
+      }).join('');
+      this.shopEl.innerHTML = `<div class="panel"><div class="ttl txt">Exchange Post</div><div class="sub">Craft from what you gather</div>${tabs}
+        <div class="rows">${rows}</div><div class="msg">${this.shopMsg || (this.g.touch ? 'Tap a recipe to craft it.' : 'A/D tabs  ·  W/S choose  ·  Enter craft  ·  Esc leave')}</div><div class="close btnx">LEAVE</div></div>`;
+      this.shopMsg = '';
+      return;
+    }
     const rows = SHOP.map(([id, cost], i) => {
       const it = ITEMS[id], up = it.kind === 'upgrade';
       const owned = up ? this.s.hearts >= 3 : this.has(id);
@@ -238,8 +269,8 @@ export class Items {
       const tag = up ? (owned ? 'MAX' : `${cost} ◆  (${this.s.hearts}/3)`) : owned ? (on ? 'EQUIPPED' : (it.kind ? 'WEAR' : 'EQUIP')) : `${cost} ◆`;
       return `<div class="row${i === this.sel ? ' sel' : ''}${owned ? ' own' : ''}${!owned && this.s.gems < cost ? ' poor' : ''}" data-i="${i}"><span>${it.name}</span><em>${tag}</em></div>`;
     }).join('');
-    this.shopEl.innerHTML = `<div class="panel"><div class="ttl txt">Gem Shrine</div><div class="sub">Feed it crystal gems for gear and finery  ·  you have <b>${this.s.gems} ◆</b></div>
-      <div class="rows">${rows}</div><div class="msg">${this.shopMsg || (this.g.touch ? 'Tap an item to buy or equip it.' : 'W/S or arrows to choose  ·  Enter to buy/equip  ·  Esc to leave')}</div><div class="close btnx">LEAVE</div></div>`;
+    this.shopEl.innerHTML = `<div class="panel"><div class="ttl txt">Exchange Post</div><div class="sub">Trade crystal gems for gear and finery  ·  you have <b>${this.s.gems} ◆</b></div>${tabs}
+      <div class="rows">${rows}</div><div class="msg">${this.shopMsg || (this.g.touch ? 'Tap an item to buy or equip it.' : 'A/D tabs  ·  W/S choose  ·  Enter buy/equip  ·  Esc leave')}</div><div class="close btnx">LEAVE</div></div>`;
     this.shopMsg = '';
   }
   update(dt) {

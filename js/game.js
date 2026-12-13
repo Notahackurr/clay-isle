@@ -206,7 +206,15 @@ export class Game {
     progress(1, 'ready');
     this.title();
     this._last = performance.now(); this._ft = []; this.frames = 0;
-    r.setAnimationLoop(() => this._loop());
+    // a thrown frame must never stop the loop: report it on screen once and keep running
+    const seen = new Set();
+    r.setAnimationLoop(() => {
+      try { this._loop(); } catch (e) {
+        console.error(e); this._last = performance.now();
+        const m = (e && e.message) || String(e);
+        if (!seen.has(m)) { seen.add(m); let el = document.getElementById('errbox'); if (!el) { el = document.createElement('div'); el.id = 'errbox'; document.body.appendChild(el); } el.textContent = 'Error: ' + m + ((e && e.stack) ? ' @ ' + e.stack.split('\n').slice(1, 3).join(' ').replace(/https?:\/\/[^ )]*\/js\//g, '').trim() : ''); }
+      }
+    });
   }
 
   // Settings > Resolution: 'auto' trades render scale for a steady frame rate; a fixed height or 'native' pins it
@@ -216,8 +224,8 @@ export class Game {
   }
   _fixedPR() {
     const dpr = window.devicePixelRatio || 1, m = this.resMode;
-    if (m === 'native') return Math.min(dpr, 3);
-    return clamp(m / innerHeight, 0.35, Math.min(dpr * 1.5, 3));
+    if (m === 'native') return Math.min(dpr, 2);
+    return clamp(m / innerHeight, 0.35, Math.min(dpr, 2));
   }
   _resize() {
     const w = innerWidth, h = innerHeight;
@@ -333,7 +341,15 @@ export class Game {
     this._ft.push(dt);
     if (this._ft.length < 90) return;
     const avg = this._ft.reduce((a, b) => a + b, 0) / this._ft.length; this._ft = [];
-    if (this.resMode && this.resMode !== 'auto') { this.fps = 1 / avg; return; }
+    if (this.resMode && this.resMode !== 'auto') {
+      this.fps = 1 / avg;
+      if (avg > 1 / 20 && this.mode === 'play') {   // the chosen resolution is too heavy for this device: fall back to Auto
+        import('./menu.js').then(({ SETTINGS }) => { SETTINGS.res = 'auto'; try { localStorage.setItem('clayisle.settings.v2', JSON.stringify(SETTINGS)); } catch (e) { /* private mode */ } });
+        this.resMode = 'auto'; this.pr = Math.min(this.maxPR, 1); this._resize();
+        this.survival?.toast?.('Resolution set to Auto to keep things smooth', [1, 0.85, 0.25]);
+      }
+      return;
+    }
     let pr = this.pr;
     if (avg > 1 / 50 && pr > 0.7) pr = Math.max(0.7, pr - 0.1);
     else if (avg < 1 / 58 && pr < this.maxPR) pr = Math.min(this.maxPR, pr + 0.05);

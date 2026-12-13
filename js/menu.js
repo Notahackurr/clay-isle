@@ -2,7 +2,7 @@
 // keyboard / mouse / gamepad navigation with soft UI blips. Settings persist between visits.
 import { C } from './core.js';
 
-const KEY = 'clayisle.settings';
+const KEY = 'clayisle.settings.v2';   // v2: drops any resolution saved by the first build of that option
 export const SETTINGS = { music: 0.45, sfx: 0.8, look: 1, invert: false, res: 'auto' };
 const RES = [['auto', 'Auto'], [540, '540p'], [720, '720p'], [1080, '1080p'], [1440, '1440p'], ['native', 'Native']];
 try { Object.assign(SETTINGS, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { /* defaults */ }

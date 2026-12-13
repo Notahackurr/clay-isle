@@ -414,11 +414,19 @@ export class Extraction {
     const pb = game.assets.box('pod'), pw = pb.max.x - pb.min.x, ph = pb.max.z - pb.min.z;
     const dw = pw * 0.46, dh = ph * 0.52;
     this.hinge = node(this.team); this.hinge.position.set(-dw / 2, pb.max.y * 0.86 + 0.04, ph * 0.12);
-    const dm = clayMaterial([0.42, 0.25, 0.14], 0.9);
-    const door = new THREE.Mesh(new THREE.BoxGeometry(dw, 0.1, dh).translate(dw / 2, 0.05, dh / 2), dm);
+    // a rounded clay hatch over a warm, glowing doorway
+    const rr = Math.min(dw, dh) * 0.3, shape = new THREE.Shape();
+    shape.moveTo(rr, 0); shape.lineTo(dw - rr, 0); shape.quadraticCurveTo(dw, 0, dw, rr); shape.lineTo(dw, dh - rr); shape.quadraticCurveTo(dw, dh, dw - rr, dh);
+    shape.lineTo(rr, dh); shape.quadraticCurveTo(0, dh, 0, dh - rr); shape.lineTo(0, rr); shape.quadraticCurveTo(0, 0, rr, 0);
+    const doorGeo = new THREE.ExtrudeGeometry(shape, { depth: 0.1, bevelEnabled: true, bevelThickness: 0.04, bevelSize: 0.05, bevelSegments: 3, curveSegments: 10 }).rotateX(Math.PI / 2).translate(0, 0.14, 0);
+    const door = new THREE.Mesh(doorGeo, clayMaterial([0.62, 0.32, 0.12], 0.7));
     door.castShadow = true; this.hinge.add(door);
-    const rim = new THREE.Mesh(new THREE.BoxGeometry(dw * 0.75, 0.06, 0.12).translate(dw / 2, 0.12, dh * 0.8), toonify(new THREE.MeshStandardMaterial({ color: new THREE.Color(1, 0.75, 0.3), emissive: new THREE.Color(0.9, 0.55, 0.15), roughness: 0.5 }), { weave: 0 }));
-    this.hinge.add(rim);
+    const knob = new THREE.Mesh(new THREE.SphereGeometry(Math.max(0.07, dw * 0.06), 12, 8), toonify(new THREE.MeshStandardMaterial({ color: new THREE.Color(1, 0.75, 0.3), emissive: new THREE.Color(0.6, 0.35, 0.08), roughness: 0.35 }), { weave: 0 }));
+    knob.position.set(dw * 0.82, 0.2, dh * 0.5); this.hinge.add(knob);
+    const way = new THREE.Mesh(new THREE.ShapeGeometry(shape, 10).rotateX(Math.PI / 2), new THREE.MeshBasicMaterial({ color: new THREE.Color(1.0, 0.62, 0.28), toneMapped: true }));
+    way.position.set(-dw / 2, pb.max.y * 0.86 + 0.035, ph * 0.12); this.team.add(way);
+    const glowIn = new THREE.Mesh(new THREE.ShapeGeometry(shape, 10).scale(0.8, 0.8, 1).translate(dw * 0.1, dh * 0.1, 0).rotateX(Math.PI / 2), new THREE.MeshBasicMaterial({ color: new THREE.Color(1.6, 1.15, 0.6) }));
+    glowIn.position.set(-dw / 2, pb.max.y * 0.86 + 0.04, ph * 0.12); this.team.add(glowIn);
     this.hatchFront = pb.max.y * 0.86;
     // the extraction team: three restyled Antler-1 units (frost, ember, moss)
     const AN = { idle: 'deer_idle', walk: 'deer_walk', run: 'deer_run', jump: 'deer_jump', slash: 'deer_slash', hit: 'deer_hit' };
@@ -426,6 +434,7 @@ export class Extraction {
     this.crew = pals.map((pal, i) => {
       const rig = game.assets.actorClone('deer', AN);
       this.root.add(rig.holder);
+      rig.scene.traverse((o) => { if (o.isMesh && !o.isSkinnedMesh) o.visible = false; });   // the clone copies Antler-1's bone-mounted gear; the crew travels light
       colorScale(rig.scene, ...pal);
       const anim = new AnimController(rig, { walkSpeed: C.PLAYER.walk, runSpeed: C.PLAYER.run, walkRate: 1.55, runRate: 1.18 });
       rig.holder.visible = false;
@@ -436,14 +445,26 @@ export class Extraction {
     this.state = 'closed'; this.t = 0; this.openK = 0; this.pillar = 0;
     this.land = V(0, 6, height(0, 6));
   }
+  // ---------------------------------------------------------------- 1. the sky opens (cutscene)
   open() {
     if (this.state !== 'closed') return;
-    const g = this.g;
+    const g = this.g, p = g.player;
+    if (!p.alive || g.region || g.mode !== 'play') { g._vortexT = 1; return; }   // try again once Antler-1 is back on their feet
     this.state = 'opening'; this.t = 0;
     this.vortex.visible = true; this.beam.visible = true;
     g.atmo.setMood('portal', 1); g.atmo.setMood('boss', 0);
-    g.audio.play('portal', 1); g.camrig.shake(0.25);
-    g.banner('Extraction inbound', 'Hold the summit.', 3);
+    g.audio.play('portal', 1); g.camrig.shake(0.2);
+    this._cine(true);
+    const aw = V(p.pos.x - this.land.x, p.pos.y - this.land.y, 0);
+    this.away = aw.length() > 1 ? aw.normalize() : V(0, -1, 0);
+    this.eye = V(this.land.x, this.land.y, this.land.z).addScaledVector(this.away, 15).add(V(0, 0, 2.2));
+    this.eye.z = Math.max(this.eye.z, height(this.eye.x, this.eye.y) + 1.6);
+    g.banner('Extraction', '', 3);
+  }
+  _cine(on) {
+    const g = this.g, p = g.player;
+    if (on) { g.mode = 'cine'; p.setState('cine'); p.lockTarget = null; g.pip?.hush(); g.hud.banner('', '', 0.01); }
+    else { g.mode = 'play'; g.camrig.cine = null; p.puppet = false; p._toMove(); }
   }
   canBoard() {
     const p = this.g.player;
@@ -451,128 +472,158 @@ export class Extraction {
   }
   prompt() { return this.canBoard() ? 'Signal the pod' : null; }
   interact() { if (this.canBoard()) { this.board(); return true; } return false; }
+  // ---------------------------------------------------------------- 3. boarding (cutscene)
   board() {
     const g = this.g, p = g.player;
     this.state = 'cutscene'; this.t = 0;
-    p.setState('cine'); p.lockTarget = null; p.weapons(false); g.mode = 'cine';
-    // stand Antler-1 a few steps in front of the hatch, facing it
-    this.door = this._local(0, this.hatchFront, 0);
-    this.stand = this._local(0, this.hatchFront + 3.6, 0);
+    this._cine(true); for (const m of Object.values(p.mounts)) { m.hand.visible = false; m.back.visible = false; }
+    this.door = this._local(0, this.hatchFront, 0); this.door.z = height(this.door.x, this.door.y);
+    this.stand = this._local(0, this.hatchFront + 4.2, 0); this.stand.z = height(this.stand.x, this.stand.y);
     p.teleport(this.stand.x, this.stand.y, headingOf(this.door.x - this.stand.x, this.door.y - this.stand.y));
-    p.anim.stop(0.1);
+    p.puppet = true; p.anim.stop(0.1);
+    const fwd = this.stand.clone().sub(this.door).setZ(0).normalize(), side = V(-fwd.y, fwd.x, 0);
+    this.fwd = fwd; this.side = side;
+    this.inside = this.door.clone().addScaledVector(fwd, -0.6).add(V(0, 0, 0.35));
+    this.crew.forEach((c, i) => {
+      c.slot = this.door.clone().addScaledVector(fwd, 2.0).addScaledVector(side, (i - 1) * 1.25); c.slot.z = height(c.slot.x, c.slot.y);
+      c.rig.holder.visible = false; c.rig.holder.scale.setScalar(1); c.done = false;
+    });
     g.audio.play('ok', 0.8);
   }
   _local(x, y, z) { const v = V(x, y, z); v.applyAxisAngle(V(0, 0, 1), this.team.rotation.z); return v.add(this.team.position); }
   _place(pos, bank = 0) {
     this.team.position.copy(pos); this.team.rotation.order = 'ZXY'; this.team.rotation.y = bank * RAD;
   }
-  // --- the 16:9 boarding cutscene: the hatch swings open, the crew bursts out, grabs Antler-1 and hauls them in
   _cutscene(dt) {
     const g = this.g, p = g.player, t = this.t, prev = t - dt;
     const at = (x) => prev < x && t >= x;
-    const D = this.door, S = this.stand, fwd = S.clone().sub(D).setZ(0).normalize(), side = V(-fwd.y, fwd.x, 0);
+    const D = this.door, S = this.stand, fwd = this.fwd, side = this.side, IN = this.inside, up = (z) => V(0, 0, z);
     const look = (pos, tgt, fov, rate = 40) => { g.camrig.cine = { pos, look: tgt, fov, rate }; };
-    // hatch
-    const open = ss(0.45, 1.0, t) * (1 - ss(5.0, 5.6, t));
-    this.hinge.rotation.z = -112 * RAD * (open + Math.sin(ss(0.45, 1.0, t) * Math.PI) * 0.06);
-    if (at(0.5)) { g.audio.play('thunk', 0.9, 0.7); g.fx.dust(D, 10); g.camrig.shake(0.15); }
-    if (at(0.95)) { g.fx.burst(D.clone().add(V(0, 0, 1.3)), [1, 0.8, 0.5], { n: 16, speed: 5, size: 0.14, up: 3 }); g.audio.play('jets', 0.6, 1.4); }
-    // crew: burst out (hop), land around Antler-1, grab, haul back in
-    const slots = [side.clone().multiplyScalar(-1.25).addScaledVector(fwd, -0.4), side.clone().multiplyScalar(1.25).addScaledVector(fwd, -0.4), fwd.clone().multiplyScalar(1.3)];
+    // the hatch springs open, wobbles, and slams at the end
+    const oT = t - 0.35, open = oT <= 0 ? 0 : spring(oT) * (1 - ss(5.9, 6.1, t));
+    this.hinge.rotation.z = -105 * RAD * open;
+    if (at(0.35)) { g.audio.play('thunk', 0.8, 1.2); g.fx.sparkle(D.clone().add(up(1.3)), [1, 0.9, 0.6], { n: 18, speed: 4, size: 0.2 }); }
+    if (at(6.05)) { g.audio.play('thunk', 1, 0.7); g.camrig.shake(0.15); g.fx.dust(D, 10); }
+    // the crew: hop out in turn, line up, cheer, hop back in
     this.crew.forEach((c, i) => {
-      const t0 = 1.0 + i * 0.16, k = ss(t0, t0 + 0.75, t);
-      const from = D.clone().addScaledVector(side, (i - 1) * 0.35).add(V(0, 0, 0.4));
-      const to = S.clone().add(slots[i]);
-      if (at(t0)) { c.rig.holder.visible = true; c.anim.play('jump', { start: 46, end: 86, speed: 1.5, fade_in: 0.02, fade_out: 0.15, tag: 'air' }); g.audio.play('jump', 0.6, 1.1 + 0.1 * i); }
-      if (at(t0 + 0.75)) { g.fx.dust(to, 6); g.audio.play('land', 0.5); }
-      if (at(2.55 + i * 0.08)) c.anim.play('slash', { start: 8, end: 34, speed: 1.6, fade_in: 0.05, fade_out: 0.2, hold: true, tag: 'grab' });
-      let pos;
-      if (t < 3.5) {
-        pos = from.clone().lerp(to, k); pos.z = lerp(from.z, height(to.x, to.y), k) + Math.sin(k * Math.PI) * 1.4;
-        c.h = headingOf(S.x - pos.x, S.y - pos.y);
-        if (t < t0) pos = from.clone();
+      const tOut = 0.95 + i * 0.32, tIn = 3.95 + i * 0.3, R = c.rig;
+      let pos = IN, h = headingOf(S.x - c.slot.x, S.y - c.slot.y), sc = 1, sq = 0;
+      if (t < tOut) { R.holder.visible = false; }
+      else if (t < tOut + 0.6) {
+        const k = (t - tOut) / 0.6; pos = arc(IN, c.slot, k, 1.0); R.holder.visible = true; sc = lerp(0.5, 1, ss(0, 0.35, k));
+        if (at(tOut)) { c.anim.play('jump', { lift_cancel: true, start: 46, end: 60, speed: 1.6, fade_in: 0.02, tag: 'air', hold: true }); g.audio.play('jump', 0.55, 1.15 + 0.1 * i); g.fx.sparkle(D.clone().add(up(1.2)), c.pal.map((v) => v * 0.6), { n: 8, speed: 2.5 }); }
+      } else if (t < tIn) {
+        pos = c.slot.clone(); const tl = t - tOut - 0.6;
+        if (tl - dt < 0 && tl >= 0) { c.anim.play('jump', { lift_cancel: true, start: 68, end: 86, speed: 2.2, fade_in: 0.03, fade_out: 0.2, tag: 'land' }); g.fx.dust(c.slot, 6); g.audio.play('land', 0.45); }
+        sq = 0.22 * Math.exp(-tl * 9) * Math.cos(tl * 22);
+        // two happy hops in a little wave down the line
+        for (const c0 of [2.35, 2.95]) {
+          const ch = t - (c0 + i * 0.12);
+          if (ch >= 0 && ch < 0.42) { pos.z += Math.sin(ch / 0.42 * Math.PI) * 0.55; if (ch - dt < 0) g.audio.play('jump', 0.3, 1.4 + 0.08 * i); }
+        }
+      } else if (t < tIn + 0.55) {
+        const k = (t - tIn) / 0.55; pos = arc(c.slot, IN, k, 1.1); h = headingOf(D.x - S.x, D.y - S.y); sc = lerp(1, 0.4, ss(0.6, 1, k));
+        if (at(tIn)) { c.anim.play('jump', { lift_cancel: true, start: 46, end: 60, speed: 1.6, fade_in: 0.02, tag: 'air', hold: true }); g.audio.play('jump', 0.5, 1.2 + 0.1 * i); }
       } else {
-        // haul: everyone backs into the hatch, Antler-1 in tow
-        const kk = ss(3.5, 4.9, t);
-        const inside = D.clone().addScaledVector(fwd, -1.2).addScaledVector(side, (i - 1) * 0.3);
-        pos = to.clone().lerp(inside, kk); pos.z = height(pos.x, pos.y);
-        c.h = headingOf(S.x - D.x, S.y - D.y);
-        if (at(3.5)) c.anim.play('walk', { loop: true, speed: -1, fade_in: 0.1, fade_out: 0.2, tag: 'haul' });
-        if (kk >= 0.98) c.rig.holder.visible = false;
+        if (R.holder.visible) { R.holder.visible = false; g.fx.sparkle(D.clone().add(up(1.2)), [1, 0.95, 0.7], { n: 12, speed: 3 }); g.audio.play('ring', 0.4, 1.5 + 0.15 * i); }
       }
-      c.pos.copy(pos);
-      c.rig.holder.position.copy(pos); c.rig.holder.rotation.z = c.h * RAD;
+      c.h = h; c.pos.copy(pos);
+      R.holder.position.copy(pos); R.holder.rotation.z = h * RAD; R.holder.scale.setScalar(sc);
+      R.squash.scale.set(1 + sq * 0.5, 1 + sq * 0.5, 1 - sq);
       c.anim.update(dt, 0);
     });
-    // Antler-1: startled, then dragged in
-    if (at(1.15)) p.anim.play('hit', { start: 0, end: 22, speed: 1.4, fade_in: 0.05, fade_out: 0.2, tag: 'cine' });
-    if (at(2.6)) { g.audio.play('squish', 0.7, 1.3); g.camrig.shake(0.12); }
-    if (t >= 3.5) {
-      const kk = ss(3.5, 4.9, t), inside = D.clone().addScaledVector(fwd, -1.2);
-      const pp = S.clone().lerp(inside, kk);
-      p.pos.x = pp.x; p.pos.y = pp.y;
-      if (at(3.5)) p.anim.play('jump', { start: 52, end: 60, speed: 1, fade_in: 0.1, hold: true, tag: 'cine' });
-      if (kk >= 0.95) p.hidden = true;
+    // Antler-1: a cheer of their own, then the hop aboard
+    const ph = headingOf(D.x - S.x, D.y - S.y);
+    if (t < 5.0) {
+      p.pos.copy(S); p.h = ph;
+      const ch = t - 3.15; if (ch >= 0 && ch < 0.45) { p.pos.z += Math.sin(ch / 0.45 * Math.PI) * 0.6; if (ch - dt < 0) { p.anim.play('jump', { lift_cancel: true, start: 46, end: 60, speed: 1.6, fade_in: 0.03, tag: 'cine' }); g.audio.play('jump', 0.5); } }
+      if (at(3.6)) p.anim.play('jump', { lift_cancel: true, start: 68, end: 86, speed: 2.2, fade_in: 0.03, fade_out: 0.2, tag: 'cine' });
+    } else if (t < 5.7) {
+      const k = (t - 5.0) / 0.7; p.pos.copy(arc(S, IN, k, 1.4)); p.h = ph;
+      if (at(5.0)) { p.anim.play('jump', { lift_cancel: true, start: 46, end: 60, speed: 1.5, fade_in: 0.03, hold: true, tag: 'cine' }); g.audio.play('jump', 0.7); }
+      p.holder.scale.setScalar(lerp(1, 0.4, ss(0.65, 1, k)));
+    } else if (!p.hidden) {
+      p.hidden = true; p.holder.scale.setScalar(1);
+      g.fx.sparkle(D.clone().add(up(1.2)), [1, 0.9, 0.5], { n: 22, speed: 4 }); g.audio.play('chime', 0.8, 1.2);
     }
-    if (at(5.55)) { g.audio.play('thunk', 1, 0.6); g.camrig.shake(0.2); }
-    // camera: a vertical frame, cut between four shots
-    const up = (z) => V(0, 0, z);
-    if (t < 1.05) look(D.clone().addScaledVector(fwd, 2.2).addScaledVector(side, 2.8).add(up(1.0)), D.clone().add(up(1.1)), 50);
-    else if (t < 2.4) look(S.clone().addScaledVector(fwd, 4.6).addScaledVector(side, -2.6).add(up(1.6)), lerpV(D, S, 0.55).add(up(1.2)), 54, 6);
-    else if (t < 3.5) look(S.clone().addScaledVector(fwd, -2.1).addScaledVector(side, 1.0).add(up(1.7)), S.clone().add(up(1.5)), 42, 40);
-    else if (t < 5.8) look(S.clone().addScaledVector(fwd, 5).addScaledVector(side, 3.4).add(up(2.6)), lerpV(D, S, 0.4).add(up(1.2)), 50, 5);
-    else look(D.clone().addScaledVector(fwd, 12).addScaledVector(side, 6).add(up(4)), this.team.position.clone().add(up(2)), 55, 2.5);
-    if (t > 5.9) { this.state = 'lift'; this.t = 0; g.audio.play('jets', 1); }
+    // the pod gathers itself before the launch
+    const ant = ss(6.15, 6.55, t);
+    this.team.scale.set(1 + 0.12 * ant, 1 + 0.12 * ant, 1 - 0.2 * ant);
+    // cameras: a wide hello, over the shoulder for the hop-out, a side-on line-up, then a low hero shot
+    if (t < 0.9) look(S.clone().addScaledVector(fwd, 4.2).addScaledVector(side, 4.6).add(up(2.3)), lerpV(D, S, 0.45).add(up(1.3)), 50);
+    else if (t < 2.2) look(S.clone().addScaledVector(fwd, 2.4).addScaledVector(side, -1.9).add(up(2.0)), D.clone().addScaledVector(fwd, 1.5).add(up(1.2)), 50);
+    else if (t < 3.8) look(lerpV(D, S, 0.55).addScaledVector(side, 6.8).add(up(1.7)), lerpV(D, S, 0.5).add(up(1.1)), 46);
+    else if (t < 6.0) look(lerpV(D, S, 0.5).addScaledVector(side, 8.5).addScaledVector(fwd, 1.5).add(up(2.6)), lerpV(D, S, 0.35).add(up(1.3)), 48, 2.5);
+    else look(S.clone().addScaledVector(fwd, 7).addScaledVector(side, 3).add(up(1.0)), this.team.position.clone().add(up(2.6)), 54);
+    if (t > 6.6) { this.state = 'lift'; this.t = 0; g.audio.play('jets', 1); g.camrig.shake(0.3); g.fx.dust(this.land, 18); }
   }
   update(dt) {
     const g = this.g;
     // 16:9 frame while the crew does its thing: letterbox on tall screens, pillarbox on ultra-wide ones
-    const cine = this.state === 'cutscene' || this.state === 'lift', ar = innerWidth / innerHeight;
-    const wantL = cine ? Math.max(0, 0.5 - ar * 9 / 16 / 2) : 0, wantP = cine ? Math.max(0, 0.5 - 16 / 9 / ar / 2) : 0;
+    const cine = g.mode === 'cine' && this.state !== 'closed' && this.state !== 'landed', ar = innerWidth / innerHeight;
+    const wantL = cine ? Math.max(0.06, 0.5 - ar * 9 / 16 / 2) : 0, wantP = cine ? Math.max(0, 0.5 - 16 / 9 / ar / 2) : 0;
     const kk = Math.min(1, dt * 4);
     this.pillar += (wantP - this.pillar) * kk; this.lbox = (this.lbox || 0) + (wantL - (this.lbox || 0)) * kk;
     g.post.u.pillar.value = this.pillar < 0.002 ? 0 : this.pillar;
     g.post.u.letterbox.value = this.lbox < 0.002 ? 0 : this.lbox;
     if (this.state === 'closed') return;
     this.t += dt;
-    const s = this.state;
+    const s = this.state, t = this.t, prev = t - dt, up = (z) => V(0, 0, z);
+    const vortexPos = V(0, 0, SKY_Z);
     if (s === 'opening') {
-      this.openK = ss(0, 3, this.t);
-      if (this.t > 4) { this.state = 'descending'; this.t = 0; this.team.visible = true; g.audio.play('jets', 0.9); }
+      this.openK = ss(0.2, 2.6, t);
+      g.camrig.cine = { pos: this.eye, look: lerpV(V(this.land.x, this.land.y, this.land.z + 2), vortexPos, ss(0.1, 1.6, t)), fov: 56, rate: 3 };
+      if (t > 3.0) { this.state = 'descending'; this.t = 0; this.team.visible = true; g.audio.play('jets', 0.8, 1.2); }
     } else if (s === 'descending') {
-      const k = ss(0, 7, this.t), a = (1 - k) * 4, r = 18 * (1 - k);
-      const p = V(this.land.x + Math.cos(a) * r, this.land.y + Math.sin(a) * r, lerp(SKY_Z - 2, this.land.z, k));
-      const ahead = V(this.land.x + Math.cos(a - 0.2) * r * 0.97, this.land.y + Math.sin(a - 0.2) * r * 0.97, p.z);
-      const d = ahead.sub(p);
-      const hd = d.length() > 0.05 ? headingOf(d.x, d.y) : 180;
-      this.team.rotation.z = lerp(hd, 180, ss(0.75, 1, k)) * RAD;
-      this._place(p, -14 * (1 - k));
-      if (this.t > 7) {
-        this.state = 'landed'; this.t = 0; this.team.rotation.z = Math.PI; this._place(this.land, 0);
-        g.fx.dust(this.land, 14); g.camrig.shake(0.2); g.audio.play('land', 1, 0.6);
-        g.banner('Extraction has landed', g.touch ? 'Step up to the pod and tap SIGNAL.' : 'Step up to the pod and press E.', 3);
+      // a lazy spiral out of the vortex, slowing as it nears the summit, then a squashy touchdown
+      const T = 4.6, k = Math.min(1, t / T), e = 1 - Math.pow(1 - k, 2.4), a = (1 - e) * 7, r = 11 * (1 - e);
+      const z = lerp(SKY_Z - 1, this.land.z, e);
+      const pos = V(this.land.x + Math.cos(a) * r, this.land.y + Math.sin(a) * r, z);
+      this.team.rotation.z = (180 + (1 - e) * 540) * RAD;
+      this._place(pos, -18 * (1 - e) * Math.sin(t * 2));
+      if (Math.random() < dt * 30 && k < 1) g.fx.sparkle(pos.clone().add(up(0.4)), [0.85, 0.75, 1.4], { n: 2, speed: 0.6, size: 0.22, grav: 0.5, life: [0.6, 1.2] });
+      const tl = t - T, sq = tl > 0 ? 0.3 * Math.exp(-tl * 6) * Math.cos(tl * 18) : -0.12 * ss(T - 0.8, T, t);
+      this.team.scale.set(1 + sq * 0.5, 1 + sq * 0.5, 1 - sq);
+      if (prev < T && t >= T) { g.fx.dust(this.land, 22); g.fx.shockwave(this.land, { r_max: 7, dur: 0.6, color: [1, 0.9, 0.7] }); g.camrig.shake(0.35); g.audio.play('land', 1, 0.6); g.audio.play('thunk', 0.8, 0.5); }
+      g.camrig.cine = { pos: this.eye, look: lerpV(pos.clone().add(up(1.5)), V(this.land.x, this.land.y, this.land.z + 1.5), ss(T - 1, T, t)), fov: lerp(56, 50, e), rate: 6 };
+      if (t > T + 1.1) {
+        this.state = 'landed'; this.t = 0; this.team.rotation.z = Math.PI; this._place(this.land, 0); this.team.scale.set(1, 1, 1);
+        this._cine(false);
+        g.banner('', g.touch ? 'The pod is here! Step up to it and tap SIGNAL.' : 'The pod is here! Step up to it and press E.', 3);
       }
     } else if (s === 'landed') this._place(this.land, 0);
     else if (s === 'cutscene') this._cutscene(dt);
     else if (s === 'lift') {
-      const k = ss(0, 5, this.t), z = lerp(this.land.z, SKY_Z + 6, k * k);
-      const pos = V(this.land.x * (1 - k), this.land.y * (1 - k), z);
-      this.team.rotation.z += dt * 40 * k * RAD;
-      this._place(pos, Math.sin(this.t * 9) * 3 * (1 - k));
+      // stretch, spring up, corkscrew into the vortex; a twinkle closes it behind
+      const T = 3.2, k = Math.min(1, t / T), e = k * k * (1.6 - 0.6 * k);
+      const r = 2.5 * Math.sin(k * Math.PI), a = k * 9;
+      const pos = V(this.land.x * (1 - e) + Math.cos(a) * r, this.land.y * (1 - e) + Math.sin(a) * r, lerp(this.land.z, SKY_Z, e));
+      this.team.rotation.z = (180 + 900 * e) * RAD;
+      this._place(pos, 0);
+      const st = 0.3 * Math.exp(-t * 3.5);
+      this.team.scale.set(1 - st * 0.5, 1 - st * 0.5, 1 + st);
+      this.team.visible = k < 1;
+      if (k < 1 && Math.random() < dt * 40) g.fx.sparkle(pos.clone().add(up(0.2)), [1, 0.85, 0.5], { n: 2, speed: 0.8, size: 0.24, grav: 1, life: [0.5, 1.0] });
       g.player.pos.set(pos.x, pos.y, pos.z + 1);
-      g.camrig.cine = { pos: V(10, -16, C.SUMMIT_H + 4 + 24 * k), look: V(pos.x, pos.y, pos.z + 2), fov: lerp(55, 64, k), rate: 2 };
-      if (this.t > 4.2 && this.t - dt <= 4.2) { g.atmo.flash(1); g.audio.play('portal', 1, 1.2); }
-      if (this.t > 5) { this.team.visible = false; this.state = 'gone'; this.t = 0; g.atmo.flash(1.2); g.win(); }
-    } else if (s === 'gone') this.openK = Math.max(0, 1 - this.t / 4);
+      g.camrig.cine = { pos: this.eye.clone().add(up(2)), look: (k < 1 ? pos : vortexPos).clone().add(up(1)), fov: lerp(54, 62, k), rate: 4 };
+      if (prev < T && t >= T) { g.fx.sparkle(vortexPos, [1.6, 1.4, 1.0], { n: 40, speed: 9, size: 0.6, life: [0.6, 1.4], grav: 0 }); g.audio.play('chime', 1, 1.5); g.audio.play('portal', 0.7, 1.4); }
+      if (t > T) this.openK = Math.max(0, 1 - (t - T) / 0.9);
+      if (t > T + 1.0 && prev <= T + 1.0) g.atmo.flash(0.55);
+      if (t > T + 1.4) { this.state = 'gone'; this.t = 0; g.win(); }
+    } else if (s === 'gone') this.openK = 0;
     this.vortexMat.uniforms.open_k.value = this.openK;
     this.vortexMat.uniforms.env_time.value = CLOCK.envTime;
     this.vortex.scale.setScalar(lerp(1, 30, this.openK));
     this.vortex.rotation.z = CLOCK.envTime * 6 * RAD;
-    setFxScale(this.beam, 1, 1, 1, this.openK * (0.7 + 0.3 * Math.sin(CLOCK.envTime * 3)));
+    setFxScale(this.beam, 1, 1, 1, this.openK * 0.55 * (0.7 + 0.3 * Math.sin(CLOCK.envTime * 3)));
     const li = 9 * this.openK;
-    this.light.color.setRGB(0.7, 0.55, 1); this.light.intensity = li * 140;
-    if (s === 'gone' && this.openK <= 0) { this.vortex.visible = false; this.beam.visible = false; }
+    this.light.color.setRGB(0.7, 0.6, 1); this.light.intensity = li * 45;
+    if (s === 'gone' && this.openK <= 0) { this.vortex.visible = false; this.beam.visible = false; g.atmo.setMood('portal', 0); }
   }
   active() { return this.state !== 'closed'; }
 }
 const lerpV = (a, b, k) => a.clone().lerp(b, k);
+// a hop from a to b: k 0..1, peak height h above the straight line
+function arc(a, b, k, h) { const p = a.clone().lerp(b, k); p.z += 4 * h * k * (1 - k); return p; }
+// a door spring: overshoots, wobbles and settles at 1
+function spring(x) { return 1 - Math.exp(-7 * x) * Math.cos(11 * x); }

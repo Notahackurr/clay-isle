@@ -123,7 +123,7 @@ body.inregion.playing #tpout { display: block; }
 @keyframes spin { to { transform: rotate(360deg); } }
 #hurtvig { inset: 0; position: fixed; background: radial-gradient(ellipse at center, transparent 50%, rgba(200,20,40,.55) 100%); opacity: 0; }
 #debug { left: 16px; bottom: 16px; white-space: pre; font: 13px ui-monospace, monospace; background: rgba(0,0,0,.6); padding: 8px; border-radius: 6px; display: none; }
-body.cine #hud > :not(#banner):not(#hurtvig):not(#pip-box) { opacity: 0; }
+body.cine #hud > :not(#banner):not(#hurtvig) { opacity: 0; }
 /* Pip, the frog sidekick: speech bubble and call chip (replaces the old objective line) */
 #objective { display: none !important; }
 #pip-box { left: 50%; bottom: calc(96px + env(safe-area-inset-bottom)); transform: translateX(-50%) translateY(14px) scale(.96); width: min(620px, 78vw); min-height: 64px; padding: 12px 18px 12px 74px;

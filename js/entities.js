@@ -196,7 +196,7 @@ export class Player {
     // once emptied, sprinting waits until the bar has refilled a third: no more stutter at the bottom
     if (this.exhausted && this.stamina >= P.stamina * P.exhaust_k) this.exhausted = false;
     if (['climb', 'mantle', 'cine', 'dead'].includes(this.state)) this.stamina = Math.min(P.stamina, this.stamina + P.stamina_regen * 0.6 * dt);
-    if (this.state === 'cine') { this._integrate(dt, V(), 0, true); this._visual(dt); return; }
+    if (this.state === 'cine') { if (!this.puppet) this._integrate(dt, V(), 0, true); this._visual(dt); return; }
     if (this.state === 'dead') { this._dead(dt); this._visual(dt); return; }
     const cam = g.camrig, f = cam.forward(), r = cam.right();
     const wish = r.clone().multiplyScalar(inp.mx).addScaledVector(f, inp.my);

@@ -139,7 +139,7 @@ export class Game {
     const loadImg = (u) => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = u; });
     const [data, geo, hbuf, tcol, weave, alb, nrm, mm] = await Promise.all([
       fetch('data/world.json').then((x) => x.json()), fetchB64('data/geo.b64.txt'), fetchB64('data/height.b64.txt'),
-      loadImg('data/terrain_col.png'), loadTex('data/weave.png', false), loadTex('data/clay_alb.png', true), loadTex('data/clay_nrm.png', false), loadImg('data/minimap.png'),
+      loadImg('data/terrain_col.png'), Promise.resolve(null), loadTex('data/clay_alb.png', true), loadTex('data/clay_nrm.png', false), loadImg('data/minimap.png'),
     ]);
     setGrid(data.grid, new Float32Array(hbuf));
     const changed = mergeGrid();

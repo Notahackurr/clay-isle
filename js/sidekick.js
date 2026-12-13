@@ -146,6 +146,7 @@ export class Sidekick {
     this._say(this.explain(), false);
     this.loopT = 1;
   }
+  hush() { this.talk = null; this.queue = []; this.g.audio.pipStop?.(); this.box.classList.remove('on'); }
   quip(text) {
     if (!text) return;
     if (this.talk && !this.talk.quip) { this.queue = [text]; return; }
@@ -177,7 +178,7 @@ export class Sidekick {
   update(dt) {
     const g = this.g, p = g.player, F = this.F; if (!p) return;
     this.t += dt;
-    const hidden = g.survival?.dark?.phase === 'swallow' || g.mode === 'title';
+    const hidden = g.survival?.dark?.phase === 'swallow' || g.mode === 'title' || p.hidden;
     F.root.visible = !hidden;
     if (this._introT != null && (this._introT -= dt) <= 0) {
       this._introT = null;

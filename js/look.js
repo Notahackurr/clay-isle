@@ -1,4 +1,4 @@
-// The claymation look: toon light bands, woven-cloth overlay, exponential fog, painted storm sky,
+// The claymation look: toon light bands, exponential fog, painted storm sky,
 // toy sea, glow particles, the post chain (ink outlines, bloom, filmic grade, vignette, grain) and
 // the day cycle with its moods.
 import * as THREE from 'three';
@@ -20,8 +20,8 @@ export function patchChunks() {
     /float dotNL = saturate\( dot\( geometryNormal, directLight\.direction \) \);\s*vec3 irradiance = dotNL \* directLight\.color;/,
     `float ndlRaw = dot( geometryNormal, directLight.direction );
 	float dotNL = saturate( ndlRaw );
-	float band = smoothstep( -0.02, 0.10, ndlRaw ) * 0.62 + smoothstep( 0.38, 0.50, ndlRaw ) * 0.38;
-	float rim = smoothstep( 0.68, 0.72, 1.0 - saturate( dot( geometryNormal, geometryViewDir ) ) ) * smoothstep( -0.1, 0.25, ndlRaw ) * 0.32;
+	float band = smoothstep( -0.05, 0.14, ndlRaw ) * 0.64 + smoothstep( 0.34, 0.52, ndlRaw ) * 0.36;
+	float rim = smoothstep( 0.62, 0.74, 1.0 - saturate( dot( geometryNormal, geometryViewDir ) ) ) * smoothstep( -0.1, 0.25, ndlRaw ) * 0.36;
 	vec3 irradiance = ( band + rim ) * directLight.color;`).replace(
     'reflectedLight.directSpecular += irradiance * BRDF_GGX(', 'reflectedLight.directSpecular += dotNL * directLight.color * BRDF_GGX(');
 }
@@ -37,7 +37,7 @@ export function toonify(mat, { weave = WEAVE_K, scale = TILE_FREQ, fade = true, 
   const u = { weaveTex: { value: weaveTex }, weaveK: { value: weave }, weaveScale: { value: scale }, nearFade: { value: fade === true ? 1.5 : +fade || 0 } };
   const csc = { value: new THREE.Vector4(1, 1, 1, 1) };
   TOON.set(mat, { u, csc });
-  const useWeave = weave > 0;
+  const useWeave = false;   // the woven-cloth overlay is retired: clean toon surfaces everywhere
   mat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, u); sh.uniforms.csc = csc;
     if (sway || caustic) sh.uniforms.windT = WIND_T;
@@ -248,8 +248,8 @@ export const VORTEX_FS = `uniform float env_time; uniform float open_k; varying 
 void main() { vec2 p = v_uv * 2.0 - 1.0; float r = length(p); if (r > 1.0) discard; float a = atan(p.y, p.x); float t = env_time;
   float sw = sin(a * 5.0 + log(r + 0.02) * 9.0 - t * 2.6); float sw2 = sin(a * 3.0 - log(r + 0.02) * 6.0 + t * 1.7);
   vec3 col = mix(vec3(1.0, 0.75, 0.55), vec3(0.72, 0.55, 1.0), 0.5 + 0.5 * sw); col = mix(col, vec3(0.45, 0.95, 0.95), 0.25 + 0.25 * sw2);
-  float eye = exp(-r * r * 30.0); col = col * (1.2 + 1.2 * smoothstep(0.6, 1.0, sw)) + vec3(4.0) * eye;
-  float alpha = smoothstep(1.0, 0.75, r) * open_k * (0.75 + 0.25 * sw); gl_FragColor = vec4(col * alpha * 1.6, alpha); }`;
+  float eye = exp(-r * r * 30.0); col = col * (0.75 + 0.6 * smoothstep(0.6, 1.0, sw)) + vec3(1.6) * eye;
+  float alpha = smoothstep(1.0, 0.7, r) * open_k * (0.75 + 0.25 * sw); gl_FragColor = vec4(col * alpha * 0.9, alpha); }`;
 export const FX_VERT = FX_VS;
 
 // ---------------------------------------------------------------- post chain
@@ -499,7 +499,7 @@ export class Atmosphere {
       amb = lerpCol(amb, [0.26, 0.16, 0.18], mb * 0.4); fogd = lerp(fogd, 0.005, mb);
     }
     if (mp > 0.001) {
-      zen = lerpCol(zen, [0.10, 0.06, 0.30], mp * 0.7); hor = lerpCol(hor, [0.70, 0.45, 0.95], mp * 0.6);
+      zen = lerpCol(zen, [0.10, 0.08, 0.34], mp * 0.55); hor = lerpCol(hor, [0.62, 0.52, 0.92], mp * 0.35);
       amb = lerpCol(amb, [0.24, 0.22, 0.40], mp * 0.5);
     }
     // the far sea darkens 10% per hundred yards; caves and chasms have no sky at all

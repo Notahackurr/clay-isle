@@ -30,7 +30,7 @@ body { font-family: 'Alegreya Sans', system-ui, sans-serif; font-weight: 500; co
 #load .err { color: #ff8a8a; max-width: 80vw; text-align: center; }
 
 /* HUD */
-#hud { position: fixed; inset: 0; pointer-events: none; z-index: 10; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+#hud { position: fixed; inset: 0; pointer-events: none; z-index: 21; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 #hud > * { position: absolute; }
 body:not(.playing) .play-only { display: none !important; }
 #tl { left: calc(18px + env(safe-area-inset-left)); top: calc(14px + env(safe-area-inset-top)); }
@@ -501,7 +501,7 @@ body.touch [data-btn=lock] { --x: 318px; --y: 122px; --s: 58px; }
   setTimeout(function () { if (!shown && document.getElementById('load') && !window.game) say('Still not started. A stale cached file is the usual cause: hard refresh (Shift+Reload).'); }, 20000);
 })();
 </script>
-<script type="importmap">{"imports": {"three": "./js/three.module.js?v=1797127186", "./js/BufferGeometryUtils.js": "./js/BufferGeometryUtils.js?v=1797127186", "./js/GLTFLoader.js": "./js/GLTFLoader.js?v=1797127186", "./js/SkeletonUtils.js": "./js/SkeletonUtils.js?v=1797127186", "./js/assets.js": "./js/assets.js?v=1797127186", "./js/core.js": "./js/core.js?v=1797127186", "./js/entities.js": "./js/entities.js?v=1797127186", "./js/foes.js": "./js/foes.js?v=1797127186", "./js/fx.js": "./js/fx.js?v=1797127186", "./js/game.js": "./js/game.js?v=1797127186", "./js/items.js": "./js/items.js?v=1797127186", "./js/look.js": "./js/look.js?v=1797127186", "./js/menu.js": "./js/menu.js?v=1797127186", "./js/meshopt_decoder.module.js": "./js/meshopt_decoder.module.js?v=1797127186", "./js/ocean.js": "./js/ocean.js?v=1797127186", "./js/regions.js": "./js/regions.js?v=1797127186", "./js/rig.js": "./js/rig.js?v=1797127186", "./js/sidekick.js": "./js/sidekick.js?v=1797127186", "./js/survival.js": "./js/survival.js?v=1797127186", "./js/three.module.js": "./js/three.module.js?v=1797127186", "./js/trials.js": "./js/trials.js?v=1797127186", "./js/ui.js": "./js/ui.js?v=1797127186", "./js/world.js": "./js/world.js?v=1797127186"}}</script>
+<script type="importmap">{"imports": {"three": "./js/three.module.js?v=1797127501", "./js/BufferGeometryUtils.js": "./js/BufferGeometryUtils.js?v=1797127501", "./js/GLTFLoader.js": "./js/GLTFLoader.js?v=1797127501", "./js/SkeletonUtils.js": "./js/SkeletonUtils.js?v=1797127501", "./js/assets.js": "./js/assets.js?v=1797127501", "./js/core.js": "./js/core.js?v=1797127501", "./js/entities.js": "./js/entities.js?v=1797127501", "./js/foes.js": "./js/foes.js?v=1797127501", "./js/fx.js": "./js/fx.js?v=1797127501", "./js/game.js": "./js/game.js?v=1797127501", "./js/items.js": "./js/items.js?v=1797127501", "./js/look.js": "./js/look.js?v=1797127501", "./js/menu.js": "./js/menu.js?v=1797127501", "./js/meshopt_decoder.module.js": "./js/meshopt_decoder.module.js?v=1797127501", "./js/ocean.js": "./js/ocean.js?v=1797127501", "./js/regions.js": "./js/regions.js?v=1797127501", "./js/rig.js": "./js/rig.js?v=1797127501", "./js/sidekick.js": "./js/sidekick.js?v=1797127501", "./js/survival.js": "./js/survival.js?v=1797127501", "./js/three.module.js": "./js/three.module.js?v=1797127501", "./js/trials.js": "./js/trials.js?v=1797127501", "./js/ui.js": "./js/ui.js?v=1797127501", "./js/world.js": "./js/world.js?v=1797127501"}}</script>
 </head>
 <body>
 <canvas id="c"></canvas>

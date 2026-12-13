@@ -26,7 +26,7 @@ const SHOOT_YAW = -90;
 const FALL_SAFE = 7;
 // melee models: axis from grip end to tip in the normalised model, and where along it the hand closes
 const MELEE_MOUNT = { sword: [V(1, 0, 0), 0.11], csword: [V(0, 0, -1), 0.1], shovel: [V(-1, 0, -1).normalize(), 0.12] };
-const SWIM = { speed: 4.6, sprint: 15.2, surf: 1.3 };
+const SWIM = { speed: 4.6, sprint: 15.2, surf: 0.75 };
 
 // the crystal sword model stands in a little display base at its tip: fold those vertices into the point
 function trimBase(root, zCut) {

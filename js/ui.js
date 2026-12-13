@@ -284,16 +284,16 @@ export class Audio {
       const syl = Math.max(1, Math.round(word.replace(/[^a-z0-9]/gi, '').length / 3));
       const last = /[!?]$/.test(word), end = /[.,;:!?]$/.test(word);
       for (let k = 0; k < syl; k++) {
-        step = Math.max(0, Math.min(SC.length - 1, step + ((h >> (k * 3)) % 3) - 1));
+        step = Math.max(0, Math.min(SC.length - 1, step + ((h >>> (k * 3)) % 3) - 1));
         if (last && k === syl - 1) step = Math.min(SC.length - 1, step + 2);
-        const f = base * Math.pow(2, SC[step] / 12), d = 0.07 + ((h >> (k + 5)) & 3) * 0.012;
+        const f = base * Math.pow(2, SC[step] / 12), d = 0.07 + ((h >>> (k + 5)) & 3) * 0.012;
         const o = c.createOscillator(), o2 = c.createOscillator(), g = c.createGain();
         o.type = 'triangle'; o2.type = 'sine';
         o.frequency.setValueAtTime(f * 0.94, t); o.frequency.exponentialRampToValueAtTime(f * (last && k === syl - 1 ? 1.25 : 1), t + d * 0.6);
         o2.frequency.setValueAtTime(f * 2, t);
         const og = c.createGain(); og.gain.value = 0.25; o2.connect(og); og.connect(g);
         g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(1, t + 0.012); g.gain.exponentialRampToValueAtTime(0.02, t + d);
-        f1.frequency.setValueAtTime([900, 1300, 1900, 2500, 1100][(h >> k) % 5], t);
+        f1.frequency.setValueAtTime([900, 1300, 1900, 2500, 1100][(h >>> k) % 5], t);
         o.connect(g); g.connect(f1); o.start(t); o2.start(t); o.stop(t + d + 0.02); o2.stop(t + d + 0.02);
         t += d + 0.012;
       }

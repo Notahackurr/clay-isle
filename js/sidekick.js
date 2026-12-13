@@ -5,7 +5,8 @@ import { C, clamp, ss, rand, lerp, TAU } from './core.js';
 import { lumpySphere } from './fx.js';
 import { toonify } from './look.js';
 
-const clayMaterial = (c, rough = 0.85) => toonify(new THREE.MeshStandardMaterial({ color: new THREE.Color().setRGB(...c), roughness: rough, metalness: 0 }), { weave: 0.1, scale: 1 / 0.12, fade: false });
+// body parts wear big felt-toy cloth; the face (eyes, pupils, mouth, cheeks) stays clean so it reads at a glance
+const clayMaterial = (c, rough = 0.85, cloth = true) => toonify(new THREE.MeshStandardMaterial({ color: new THREE.Color().setRGB(...c), roughness: rough, metalness: 0 }), { weave: cloth ? 0.2 : 0, scale: 4.6, fade: false });
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const RAD = Math.PI / 180;
@@ -13,9 +14,9 @@ const RAD = Math.PI / 180;
 function buildFrog(parent) {
   const root = new THREE.Group(); parent.add(root);
   const body = new THREE.Group(); root.add(body);
-  const green = clayMaterial([0.13, 0.5, 0.1], 0.7), belly = clayMaterial([0.72, 0.85, 0.32], 0.8);
-  const white = clayMaterial([1, 0.99, 0.95], 0.6), black = clayMaterial([0.04, 0.03, 0.05], 0.4), pink = clayMaterial([1.0, 0.5, 0.6], 0.8);
-  const mouthM = clayMaterial([0.3, 0.04, 0.08], 0.9), leafM = clayMaterial([0.9, 0.4, 0.08], 0.85);
+  const green = clayMaterial([0.1, 0.58, 0.08], 0.7), belly = clayMaterial([0.8, 0.92, 0.3], 0.8);
+  const white = clayMaterial([1, 0.99, 0.95], 0.6, false), black = clayMaterial([0.02, 0.015, 0.03], 0.4, false), pink = clayMaterial([1.0, 0.45, 0.55], 0.8, false);
+  const mouthM = clayMaterial([0.22, 0.03, 0.06], 0.9, false), leafM = clayMaterial([0.9, 0.4, 0.08], 0.85);
   const add = (geo, m, x, y, z, sx = 1, sy = 1, sz = 1, par = body) => { const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); o.scale.set(sx, sy, sz); par.add(o); return o; };
   add(lumpySphere(0.16, 0.06, 4, 16, 12), green, 0, 0, 0, 1.05, 1, 0.82);
   add(new THREE.SphereGeometry(0.12, 14, 10), belly, 0.075, 0, -0.035, 0.75, 0.95, 0.72);
@@ -29,14 +30,14 @@ function buildFrog(parent) {
     eyes.push({ lid, pup });
     add(new THREE.SphereGeometry(0.03, 10, 8), pink, 0.12, s * 0.105, 0.0, 0.4, 1, 0.75);
   }
-  const mouth = add(new THREE.SphereGeometry(0.05, 12, 8), mouthM, 0.148, 0, 0.012, 0.35, 1.5, 0.2);
+  const mouth = add(new THREE.SphereGeometry(0.05, 12, 8), mouthM, 0.152, 0, 0.004, 0.22, 1.25, 0.1);
   // a little autumn leaf for a cap
   const leaf = add(new THREE.SphereGeometry(0.07, 10, 6), leafM, -0.01, 0.02, 0.15, 1, 0.55, 0.12); leaf.rotation.set(0.3, -0.4, 0.6);
   const legs = [];
   const lg = new THREE.CapsuleGeometry(0.022, 0.07, 4, 8);
   for (const [x, y] of [[0.06, 0.08], [0.06, -0.08], [-0.07, 0.09], [-0.07, -0.09]]) { const l = add(lg, green, x, y, -0.11); l.rotation.x = Math.sign(y) * 0.4; legs.push(l); }
   // two pairs of glassy wings
-  const wingM = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.75, 1.0, 1.15), transparent: true, opacity: 0.42, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending });
+  const wingM = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.75, 1.0, 1.15), transparent: true, opacity: 0.3, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending });
   const wg = new THREE.CircleGeometry(0.16, 18).scale(1, 0.36, 1).translate(0, 0.16, 0);
   const wings = [];
   for (const s of [-1, 1]) for (const k of [0, 1]) {

@@ -88,8 +88,8 @@ export class Controls {
       const s = pt(e, this.stick.id);
       if (s) {
         this.stick.x = s.clientX; this.stick.y = s.clientY;
-        // drag the base along once the thumb runs past the sprint ring, so easing back off is quick
-        const ddx = s.clientX - this.stick.x0, ddy = s.clientY - this.stick.y0, dd = Math.hypot(ddx, ddy), MAXD = 70 * 1.3;
+        // drag the base along once the thumb runs past the rim, so easing back off is quick
+        const ddx = s.clientX - this.stick.x0, ddy = s.clientY - this.stick.y0, dd = Math.hypot(ddx, ddy), MAXD = 70;
         if (dd > MAXD) {
           this.stick.x0 += ddx * (1 - MAXD / dd); this.stick.y0 += ddy * (1 - MAXD / dd);
           this.base.style.left = this.stick.x0 + 'px'; this.base.style.top = this.stick.y0 + 'px';
@@ -125,14 +125,14 @@ export class Controls {
         if (act === 'aim') { this.aimToggle = !this.aimToggle; if (this.aimToggle) this.inp.press('aim'); else this.inp.release('aim'); b.classList.toggle('lit', this.aimToggle); return; }
         if (act === 'attack' && this.aimToggle) { this.inp.tap('shoot'); return; }
         if (act === 'pause') { this.inp.tap('pause'); return; }
-        if (act === 'sprint') { this.setSprint(!this.sprintToggle); return; }
+        if (act === 'sprint') { this.setSprint(true); return; }
         this.inp.press(act);
       }, { passive: false });
-      const up = (e) => { e.preventDefault(); b.classList.remove('on'); if (act !== 'aim' && act !== 'pause' && act !== 'sprint') this.inp.release(act); };
+      const up = (e) => { e.preventDefault(); b.classList.remove('on'); if (act === 'sprint') this.setSprint(false); else if (act !== 'aim' && act !== 'pause') this.inp.release(act); };
       b.addEventListener('touchend', up); b.addEventListener('touchcancel', up);
     }
   }
-  // SPRINT is a toggle on touch: tap once, it stays on until you stop moving, run dry, or tap again
+  // SPRINT on touch: hold the button to run
   setSprint(on) { this.sprintToggle = on; this.sprintIdle = 0; document.querySelector('[data-btn=sprint]')?.classList.toggle('lit', on); }
   resetAim() { if (this.aimToggle) { this.aimToggle = false; this.inp.release('aim'); document.querySelector('[data-btn=aim]')?.classList.remove('lit'); } }
 
@@ -140,7 +140,6 @@ export class Controls {
     const I = this.inp, K = this.keys;
     let mx = (K.has('KeyD') || K.has('ArrowRight') ? 1 : 0) - (K.has('KeyA') || K.has('ArrowLeft') ? 1 : 0);
     let my = (K.has('KeyW') || K.has('ArrowUp') ? 1 : 0) - (K.has('KeyS') || K.has('ArrowDown') ? 1 : 0);
-    let touchSprint = false;
     if (this.stick.id !== null) {
       const R = 70;
       let dx = this.stick.x - this.stick.x0, dy = this.stick.y - this.stick.y0;
@@ -149,9 +148,7 @@ export class Controls {
       this.knob.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
       const k = Math.min(1, d / R);
       const dead = 0.08, kk = k < dead ? 0 : Math.pow((k - dead) / (1 - dead), 0.8);
-      const sd = Math.hypot(this.stick.x - this.stick.x0, this.stick.y - this.stick.y0);
       if (d > 1) { mx = dx / d * kk; my = -dy / d * kk; }
-      touchSprint = sd > R * 1.12;
     }
     // touch look: ease the accumulated drag in over a couple of frames (no stutter on 120 Hz screens)
     const lk = 1 - Math.exp(-dt * 30);
@@ -179,11 +176,7 @@ export class Controls {
       padSprint = Math.hypot(ax(0), ax(1)) > 0.95 && !!(gp.buttons[10]?.pressed);
     }
     I.mx = clamp(mx, -1, 1); I.my = clamp(my, -1, 1);
-    if (this.sprintToggle) {
-      this.sprintIdle = Math.hypot(mx, my) < 0.2 ? (this.sprintIdle || 0) + dt : 0;
-      if (this.sprintIdle > 0.6) this.setSprint(false);
-    }
-    if (touchSprint || padSprint || this.sprintToggle) I.held.add('sprint');
+    if ( padSprint || this.sprintToggle) I.held.add('sprint');
     else if (!K.has('ShiftLeft') && !K.has('ShiftRight') && !this.padPrev.b10) I.held.delete('sprint');
     return I;
   }

@@ -2,7 +2,7 @@
 // toy sea, glow particles, the post chain (ink outlines, bloom, filmic grade, vignette, grain) and
 // the day cycle with its moods.
 import * as THREE from 'three';
-import { C, CLOCK, clamp, lerp, lerpCol, ss, height, TER } from './core.js';
+import { C, CLOCK, clamp, lerp, lerpCol, ss, height, TER, waveZ } from './core.js';
 
 export const WEAVE_K = 0.2;
 export const TILE_FREQ = 1 / (0.035 * 16);   // one thread ~3.5 cm, 16 threads per tile
@@ -32,7 +32,7 @@ export function setWeaveTexture(t) { weaveTex = t; }
 // add the woven-cloth overlay to a standard material
 export const TOON = new WeakMap();   // material -> { weave uniforms, csc }
 export const WIND_T = { value: 0 };   // shared clock for grass sway
-export function toonify(mat, { weave = WEAVE_K, scale = TILE_FREQ, fade = true, sway = 0 } = {}) {
+export function toonify(mat, { weave = WEAVE_K, scale = TILE_FREQ, fade = true, sway = 0, caustic = 0 } = {}) {
   if (!mat || TOON.has(mat)) return mat;
   const u = { weaveTex: { value: weaveTex }, weaveK: { value: weave }, weaveScale: { value: scale }, nearFade: { value: fade === true ? 1.5 : +fade || 0 } };
   const csc = { value: new THREE.Vector4(1, 1, 1, 1) };
@@ -40,12 +40,12 @@ export function toonify(mat, { weave = WEAVE_K, scale = TILE_FREQ, fade = true, 
   const useWeave = weave > 0;
   mat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, u); sh.uniforms.csc = csc;
-    if (sway) sh.uniforms.windT = WIND_T;
+    if (sway || caustic) sh.uniforms.windT = WIND_T;
     sh.vertexShader = 'varying vec3 vWeavePos;\nvarying vec3 vWeaveNrm;\n' + (sway ? 'attribute float bend;\nuniform float windT;\n' : '') + sh.vertexShader.replace(
       '#include <begin_vertex>', '#include <begin_vertex>\n\tvWeavePos = position;\n\tvWeaveNrm = normal;' + (sway ? `
 	{ float gust = 0.6 + 0.4 * sin( windT * 0.35 + position.x * 0.02 );
 	  transformed.xy += vec2( sin( windT * 1.7 + position.x * 0.45 + position.y * 0.21 ), cos( windT * 1.3 + position.y * 0.38 ) * 0.6 ) * bend * ${sway.toFixed(3)} * gust; }` : ''));
-    sh.fragmentShader = 'varying vec3 vWeavePos;\nvarying vec3 vWeaveNrm;\nuniform sampler2D weaveTex;\nuniform float weaveK;\nuniform float weaveScale;\nuniform vec4 csc;\nuniform float nearFade;\n' +
+    sh.fragmentShader = 'varying vec3 vWeavePos;\nvarying vec3 vWeaveNrm;\nuniform sampler2D weaveTex;\nuniform float weaveK;\nuniform float weaveScale;\nuniform vec4 csc;\nuniform float nearFade;\n' + (caustic ? 'uniform float windT;\n' : '') +
       sh.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
 	if ( nearFade > 0.0 ) {   // screen-door fade for anything right in front of the lens (foliage, trunks, rocks)
 		float th = fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) );
@@ -58,9 +58,16 @@ export function toonify(mat, { weave = WEAVE_K, scale = TILE_FREQ, fade = true, 
 		float wv = texture2D( weaveTex, wp.yz ).r * ww.x + texture2D( weaveTex, wp.xz ).r * ww.y + texture2D( weaveTex, wp.xy ).r * ww.z;
 		diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * ( 2.0 * wv ), weaveK );
 	}` : ''}
-	diffuseColor *= csc;`).replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n\ttotalEmissiveRadiance *= csc.rgb;');
+	diffuseColor *= csc;${caustic ? `
+	{ float dz = ${C.WATER_Z.toFixed(2)} - vWeavePos.z;
+	  if (dz > 0.05) {
+	    vec2 p = vWeavePos.xy * 0.42, w = p + vec2(sin(p.y * 1.3 + windT * 0.8), cos(p.x * 1.1 - windT * 0.7)) * 0.7;
+	    float c = pow(1.0 - abs(sin(w.x * 1.9 + windT * 0.9) * sin(w.y * 2.2 - windT * 0.8)), 7.0)
+	            + 0.6 * pow(1.0 - abs(sin(w.x * 3.1 - windT * 1.3 + 1.7) * sin(w.y * 2.7 + windT)), 9.0);
+	    diffuseColor.rgb *= 1.0 + ${caustic.toFixed(2)} * c * exp(-dz / 16.0) * smoothstep(0.05, 0.8, dz);
+	  } }` : ''}`).replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n\ttotalEmissiveRadiance *= csc.rgb;');
   };
-  mat.customProgramCacheKey = () => (useWeave ? 'weave' : 'plain') + (fade ? 'f' : '') + (sway ? 's' + sway : '');
+  mat.customProgramCacheKey = () => (useWeave ? 'weave' : 'plain') + (fade ? 'f' : '') + (sway ? 's' + sway : '') + (caustic ? 'c' : '');
   if (mat.opacity < 1 || mat.transparent) mat.transparent = true;
   return mat;
 }
@@ -69,6 +76,7 @@ export function toonify(mat, { weave = WEAVE_K, scale = TILE_FREQ, fade = true, 
 const SKY_VS = `varying vec3 v_dir;
 void main() { v_dir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position.z = gl_Position.w * 0.99999; }`;
 const SKY_FS = `uniform vec3 zenith; uniform vec3 horizon; uniform vec3 ground; uniform vec3 sun_dir; uniform vec3 sun_col;
+uniform vec3 under_col; uniform float under_k;
 uniform vec3 moon_dir; uniform float star_k; uniform float aurora_k; uniform float storm_k; uniform float sky_time; uniform float env_time;
 varying vec3 v_dir;
 float hash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
@@ -110,19 +118,24 @@ void main() {
     vec3 ac = mix(vec3(0.3, 1.0, 0.7), vec3(0.8, 0.4, 1.0), 0.5 + 0.5 * sin(d.x * 4.0 + env_time));
     col += ac * band * aurora_k * 1.4;
   }
+  if (under_k > 0.0) col = mix(col, under_col * (0.6 + 1.1 * smoothstep(-0.4, 0.9, t)), under_k);
   gl_FragColor = vec4(col, 1.0);
 }`;
 
 // ---------------------------------------------------------------- water
 const WATER_VS = `uniform float env_time; uniform vec2 offset; varying vec3 v_world; varying vec3 v_normal;
+// a sum of travelling swells: calm in the lagoon, rolling out at sea
 void main() {
   vec3 w = position; w.xy += offset; float t = env_time;
-  float a = sin(w.x * 0.15 + t * 1.1) * 0.12 + sin(w.y * 0.21 - t * 0.9) * 0.10 + sin((w.x + w.y) * 0.4 + t * 1.7) * 0.04;
-  float calm = 1.0 - 0.85 * (1.0 - smoothstep(70.0, 76.0, length(w.xy)));
-  a *= calm; w.z += a;
-  float dx = cos(w.x * 0.15 + t * 1.1) * 0.018 + cos((w.x + w.y) * 0.4 + t * 1.7) * 0.016;
-  float dy = cos(w.y * 0.21 - t * 0.9) * 0.021 + cos((w.x + w.y) * 0.4 + t * 1.7) * 0.016;
-  v_normal = normalize(vec3(-dx * calm, -dy * calm, 1.0));
+  float r = length(w.xy), calm = 1.0 - 0.85 * (1.0 - smoothstep(70.0, 76.0, r)), open = smoothstep(84.0, 190.0, r);
+  vec2 d1 = vec2(0.94, 0.34), d2 = vec2(-0.42, 0.91), d3 = vec2(0.6, -0.8);
+  float k1 = 0.16, k2 = 0.23, k3 = 0.41;
+  float p1 = dot(w.xy, d1) * k1 + t * 1.05, p2 = dot(w.xy, d2) * k2 - t * 1.25, p3 = dot(w.xy, d3) * k3 + t * 1.9;
+  float A1 = 0.12 + 0.30 * open, A2 = 0.08 + 0.16 * open, A3 = 0.035 + 0.05 * open;
+  float a = (sin(p1) * A1 + sin(p2) * A2 + sin(p3) * A3) * calm;
+  w.z += a;
+  vec2 g = (d1 * k1 * cos(p1) * A1 + d2 * k2 * cos(p2) * A2 + d3 * k3 * cos(p3) * A3) * calm;
+  v_normal = normalize(vec3(-g.x, -g.y, 1.0));
   v_world = w;
   gl_Position = projectionMatrix * modelViewMatrix * vec4(w, 1.0);
 }`;
@@ -134,16 +147,23 @@ void main() {
   vec2 uv = v_world.xy / (2.0 * extent) + 0.5;
   float h = -40.0;
   if (uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0) h = texture2D(heightmap, uv).r;
+  vec2 q = v_world.xy; float tt = env_time;
+  vec3 dn = vec3(sin(q.x * 0.9 + q.y * 0.4 + tt * 1.9) + 0.6 * sin(q.x * 2.3 - q.y * 1.7 - tt * 2.7) + 0.35 * sin(q.y * 4.1 + tt * 3.4),
+                 cos(q.y * 1.1 - q.x * 0.3 - tt * 1.6) + 0.6 * cos(q.y * 2.6 + q.x * 1.4 + tt * 2.3) + 0.35 * cos(q.x * 3.7 - tt * 3.1), 0.0);
   if (!gl_FrontFacing) {
-    // seen from below: a bright window straight up, murky green-blue toward the edges
+    // seen from below: Snell's window, a bright rippling circle of sky overhead; outside it the surface mirrors the deep
     vec3 v = normalize(cam_pos - v_world);
-    vec3 n = normalize(v_normal + vec3(sin(v_world.x * 1.1 + env_time * 1.7), cos(v_world.y * 0.9 - env_time * 1.3), 0.0) * 0.08);
-    float up = clamp(-v.z, 0.0, 1.0);
-    vec3 col = mix(under_col * 1.4, sky_col * 0.9 + sun_col * 0.12 + ambient * 0.5, smoothstep(0.55, 0.95, up));
-    col += sun_col * pow(max(dot(-n, normalize(sun_dir)), 0.0), 40.0) * 0.6 * up;
+    vec3 n = normalize(v_normal + dn * 0.07);
+    float up = clamp(-v.z, 0.0, 1.0) + dot(dn.xy, v.xy) * 0.04;
+    float win = smoothstep(0.6, 0.72, up);
+    vec3 deep = under_col * (1.1 + 0.5 * (dn.x * 0.25 + 0.5));
+    vec3 sky = sky_col * 1.1 + sun_col * 0.15 + ambient * 0.4;
+    vec3 col = mix(deep, sky, win);
+    col += sun_col * pow(max(dot(-n, normalize(sun_dir)), 0.0), 30.0) * 0.8 * win;
+    col += under_col * 2.5 * pow(max(0.0, dn.x * 0.33 + dn.y * 0.33), 3.0) * (1.0 - win) * 0.5;   // glinting ripples
     float dist = length(cam_pos - v_world);
-    col = mix(fog_col, col, clamp(exp(-dist * fog_density), 0.0, 1.0));
-    gl_FragColor = vec4(col, 0.92);
+    col = mix(fog_col, col, clamp(exp(-dist * fog_density * 0.85), 0.0, 1.0));
+    gl_FragColor = vec4(col, 0.94);
     return;
   }
   float depth = water_z - h; float t = env_time;
@@ -151,7 +171,7 @@ void main() {
   float inl = 1.0 - smoothstep(70.0, 76.0, length(v_world.xy));
   col = mix(col, mix(vec3(0.03, 0.42, 0.30), vec3(0.01, 0.14, 0.16), smoothstep(0.05, 0.7, depth)), inl);
   col = mix(col, vec3(0.02, 0.05, 0.30), smoothstep(2.2, 9.0, depth));
-  vec3 n = normalize(v_normal + vec3(sin(v_world.x * 1.3 + t * 2.0), cos(v_world.y * 1.1 - t * 1.6), 0.0) * 0.04);
+  vec3 n = normalize(v_normal + dn * 0.035);
   vec3 v = normalize(cam_pos - v_world);
   float ndl = max(dot(n, normalize(sun_dir)), 0.0);
   col *= (ambient * 1.4 + sun_col * ndl * 0.55) * mix(1.0, 0.8, inl);
@@ -378,6 +398,7 @@ export class Atmosphere {
     this.skyU = {
       zenith: { value: new THREE.Vector3() }, horizon: { value: new THREE.Vector3() }, ground: { value: new THREE.Vector3() },
       sun_dir: { value: new THREE.Vector3(0, 0, 1) }, sun_col: { value: new THREE.Vector3() }, moon_dir: { value: new THREE.Vector3() },
+      under_col: { value: new THREE.Vector3() }, under_k: { value: 0 },
       star_k: { value: 0 }, aurora_k: { value: 0 }, storm_k: { value: 1 }, sky_time: { value: 0 }, env_time: { value: 0 },
     };
     const sky = new THREE.Mesh(new THREE.SphereGeometry(900, 48, 24),
@@ -491,13 +512,13 @@ export class Atmosphere {
     fcol = lerpCol(murk, [murk[0] * 0.8 + 0.08, murk[1] * 0.8 + 0.09, murk[2] * 0.8 + 0.11], mist);
     let dens = fogd + mist * 0.006;
     let fc = fcol;
-    const cam0 = g.camPanda(), wz = g.waterZ ? g.waterZ(cam0.x, cam0.y) : C.WATER_Z, under = !R && cam0.z < wz - 0.05;
+    const cam0 = g.camPanda(), wz0 = g.waterZ ? g.waterZ(cam0.x, cam0.y) : C.WATER_Z, wz = Math.abs(wz0 - C.WATER_Z) < 0.01 ? wz0 + waveZ(cam0.x, cam0.y) : wz0, under = !R && cam0.z < wz - 0.08;
     const rUnder = !!R && cam0.z < R.waterZ(cam0.x, cam0.y) - 0.05;
     g.camUnder = under || rUnder;
     if (R) { fc = R.fogColor(rUnder); dens = R.fogDensity(rUnder); }
     else if (under) {
       const dep = wz - cam0.z, k = Math.exp(-dep / 45) * lit * (0.35 + 0.65 * (1 - nk));
-      fc = [0.02 * k + 0.003 * lit, 0.20 * k + 0.004 * lit, 0.24 * k + 0.006 * lit]; dens = 0.05 + 0.05 * D;
+      fc = [0.012 * k + 0.003 * lit, 0.115 * k + 0.004 * lit, 0.165 * k + 0.008 * lit]; dens = 0.028 + 0.0005 * dep + 0.05 * D;
     } else if (D > 0) { fc = fc.map((v) => v * lit); dens += 0.012 * D; }
     g.scene.fog.color.setRGB(fc[0], fc[1], fc[2]); g.scene.fog.density = dens;
     fcol = fc;
@@ -507,8 +528,9 @@ export class Atmosphere {
     this.sky.position.copy(cam); this.sky.visible = !R;
     this.water.visible = !R;
     { const st = 3.5; this.waterU.offset.value.set(Math.round(cam.x / st) * st, Math.round(cam.y / st) * st); }
-    this.waterU.under_col.value.set(0.02 * lit, 0.2 * lit, 0.24 * lit);
+    this.waterU.under_col.value.set(0.012 * lit, 0.115 * lit, 0.165 * lit);
     const U = this.skyU;
+    U.under_k.value = under ? 1 : 0; U.under_col.value.set(...fcol);
     U.zenith.value.set(...zen); U.horizon.value.set(...hor); U.ground.value.set(hor[0] * 0.55, hor[1] * 0.5, hor[2] * 0.45);
     U.sun_dir.value.copy(sunDir); U.sun_col.value.set(sunc[0] * (1 - nk) * 0.6 + 0.02, sunc[1] * (1 - nk) * 0.6 + 0.02, sunc[2] * (1 - nk) * 0.6 + 0.03);
     U.moon_dir.value.copy(moonDir); U.star_k.value = nk * (1 - mb * 0.6) * lit; U.aurora_k.value = mp;

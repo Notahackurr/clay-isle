@@ -64,6 +64,20 @@ body:not(.playing) .play-only { display: none !important; }
 #boss .bar { height: 16px; border-radius: 8px; background: #2a1a30; border: 3px solid var(--ink); overflow: hidden; }
 #boss-fill { height: 100%; background: linear-gradient(90deg, #e2452e, #ff9a4a); }
 #boss.core #boss-fill { background: linear-gradient(90deg, #ffb040, #fff0a0); }
+#markers { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.mk { position: absolute; left: 0; top: 0; transform: translate(-50%, -100%); display: flex; flex-direction: column; align-items: center; font-size: 13px; font-weight: 700; color: var(--cream); text-shadow: 0 0 3px #000, 0 1px 2px #000; white-space: nowrap; }
+.mk i { width: 18px; height: 18px; transform: rotate(45deg); border: 3px solid var(--ink); background: #ffcf5a; box-shadow: 0 0 10px #ffcf5a; margin-bottom: 4px; animation: mkpulse 1.4s ease-in-out infinite; }
+.mk.gem i { background: #7ee8ff; box-shadow: 0 0 10px #7ee8ff; }
+.mk.pearl i { background: #ffe9f6; box-shadow: 0 0 10px #ffc8ec; border-radius: 50%; }
+.mk.edge { opacity: .75; }
+.mk.edge i { width: 14px; height: 14px; }
+@keyframes mkpulse { 50% { transform: rotate(45deg) scale(1.18); } }
+#tpout { right: calc(14px + env(safe-area-inset-right)); top: calc(196px + env(safe-area-inset-top)); padding: 8px 14px; border-radius: 14px; border: 3px solid var(--ink); background: rgba(40,30,60,.82); color: var(--cream); font: 700 15px 'Alegreya Sans', sans-serif; cursor: pointer; pointer-events: auto; display: none; }
+#tpout:hover { background: rgba(80,60,120,.9); }
+#tpout kbd { font: inherit; opacity: .7; margin-left: 6px; }
+body.inregion.playing #tpout { display: block; }
+#digbar { left: 50%; bottom: 30%; transform: translateX(-50%); width: 200px; height: 12px; border-radius: 6px; border: 3px solid var(--ink); background: #2a1a10; overflow: hidden; display: none; }
+#digbar > div { height: 100%; width: 0; background: linear-gradient(90deg, #8a5a2a, #e0a050); }
 #prompt { left: 50%; bottom: 22%; transform: translateX(-50%); font-size: 22px; display: none; }
 #cross { left: 50%; top: 50%; width: 26px; height: 26px; margin: -13px 0 0 -13px; border: 3px solid var(--cream); border-radius: 50%; box-shadow: 0 0 0 2px var(--ink); opacity: 0; }
 #cross::after { content: ''; position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px; background: var(--cream); border-radius: 50%; }
@@ -144,7 +158,10 @@ body.cine #hotbar { display: none; }
   <div id="timer" class="txt play-only"></div>
   <div id="banner" class="txt"><div id="b-title"></div><div id="b-sub"></div></div>
   <div id="boss" class="play-only"><div class="name txt">Grumbleback, the Kiln Golem</div><div class="bar"><div id="boss-fill"></div></div></div>
+  <div id="markers" class="play-only"></div>
   <div id="prompt" class="txt play-only"></div>
+  <div id="digbar" class="play-only"><div></div></div>
+  <button id="tpout" title="Return to the surface">Teleport out<kbd>T</kbd></button>
   <div id="cross" class="play-only"></div>
   <div id="reticle"></div>
   <div id="hurtvig"></div>

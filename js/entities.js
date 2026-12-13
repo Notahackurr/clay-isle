@@ -1,6 +1,6 @@
 // Antler-1 (player), mudlings, Grumbleback the Kiln Golem, boulders, crossbow bolts and heart pickups.
 import * as THREE from 'three';
-import { C, clamp, damp, approachAngle, headingOf, dirOf, wrapDeg, ss, lerp, rand, height, CLOCK, groundAt } from './core.js';
+import { C, clamp, damp, approachAngle, headingOf, dirOf, wrapDeg, ss, lerp, rand, height, CLOCK, groundAt, waveZ } from './core.js';
 import { AnimController, node, lookBasis, colorScale, ownMaterials } from './assets.js';
 import { lumpySphere, clayMaterial, fxMesh } from './fx.js';
 import { toonify } from './look.js';
@@ -189,7 +189,7 @@ export class Player {
 
   update(dt, inp) {
     const g = this.g;
-    this.stT += dt;
+    this.stT += dt; if (this.digShowT > 0) this.digShowT -= dt;
     this.inv = Math.max(0, this.inv - dt); this.shootCd = Math.max(0, this.shootCd - dt);
     this.jbuf = Math.max(0, this.jbuf - dt); this.coyote = Math.max(0, this.coyote - dt);
     this.staminaLock = Math.max(0, this.staminaLock - dt);
@@ -257,17 +257,24 @@ export class Player {
       if (!this.slamLanded) { wantV = this.vel.clone().multiplyScalar(0.3); this.vz = Math.min(this.vz, this.stT < 0.12 ? 4 : -26); }
       else if (this.stT > 0.42 || (this.stT > 0.25 && (wl > 0.4 || want('roll') || this.jbuf > 0))) this._toMove();
     } else if (st === 'dig') {
+      // one shovel strike per swing; hold attack to keep digging
       const k = this.stT;
-      if (!this.digHits) this.digHits = 0;
-      const strikes = [0.35, 0.85, 1.35];
-      if (this.digHits < 3 && k >= strikes[this.digHits]) {
-        this.digHits++;
-        const fp = this.pos.clone().addScaledVector(this.forward(), 0.9);
-        g.fx.burst(fp, [0.5, 0.36, 0.24], { n: 10, speed: 4, size: 0.14, up: 5 }); g.audio.play('crumble', 0.5, 1.4 + this.digHits * 0.1); g.camrig.shake(0.08);
-        if (this.digHits < 3) this.anim.play('slash', { start: 14, end: 40, speed: 1.6, fade_in: 0.05, fade_out: 0.15, tag: 'dig' });
+      if (!this.digStruck && k >= 0.3) {
+        this.digStruck = true;
+        const fp = this.pos.clone().addScaledVector(this.forward(), 0.75);
+        const r = g.digStrike(fp);
+        if (r === false) { this._toMove(); }
+        else {
+          fp.z = g.ground(fp.x, fp.y, this.pos.z + 1);
+          g.fx.burst(fp, [0.42, 0.28, 0.16], { n: 14, speed: 4.5, size: 0.16, up: 6 }); g.audio.play('crumble', 0.55, 1.3 + Math.random() * 0.3); g.camrig.shake(r === 'broke' ? 0.5 : 0.07);
+          if (r === 'broke') { this.setState('cine'); return; }
+        }
       }
-      if (k > 1.6) { this._toMove(); g.digDown(this.pos.clone().addScaledVector(this.forward(), 0.9)); }
-      else if (want('roll') && this._spend(P.roll_cost)) this._startRoll(wl > 0.2 ? wish : this.forward());
+      if (this.state === 'dig' && k > 0.56) {
+        if (inp.held.has('attack') || want('attack')) { this.abuf = null; this._startDig(true); }
+        else this._toMove();
+      } else if (want('roll') && this._spend(P.roll_cost)) this._startRoll(wl > 0.2 ? wish : this.forward());
+      else if (wl > 0.3 && k > 0.4) this._toMove();
     } else if (st === 'roll') {
       const k = this.stT / P.roll_time, sp = P.roll_speed * (1 - 0.55 * k * k);
       if (wl > 0.2) this.h = approachAngle(this.h, headingOf(wish.x, wish.y), 3, dt);   // slight steering mid-roll
@@ -343,7 +350,8 @@ export class Player {
   }
   _swim(dt, inp, wish, wl, sprinting, want) {
     const g = this.g, cam = g.camrig, pr = cam.pitch * RAD;
-    const wz = g.waterZ(this.pos.x, this.pos.y), gz = g.ground(this.pos.x, this.pos.y, this.pos.z + 0.6);
+    const sea = (x, y) => { const w = g.waterZ(x, y); return !g.region && Math.abs(w - C.WATER_Z) < 0.01 ? w + waveZ(x, y) : w; };   // ride the swell
+    const wz = sea(this.pos.x, this.pos.y), gz = g.ground(this.pos.x, this.pos.y, this.pos.z + 0.6);
     const ceil = Math.min(wz - SWIM.surf, g.ceil(this.pos.x, this.pos.y, this.pos.z) - 1.7);
     // camera pitch past a small dead zone tilts forward strokes up or down
     const tilt = Math.sign(pr) * ss(14 * RAD, 50 * RAD, Math.abs(pr));
@@ -357,8 +365,10 @@ export class Player {
     const k = 1 - Math.exp(-dt * 3.2);
     this.vel.x += (w3.x * spd - this.vel.x) * k; this.vel.y += (w3.y * spd - this.vel.y) * k;
     this.vz += (w3.z * spd * 0.85 - this.vz) * k;
+    const lift = g.region ? 0 : (g.ocean?.liftAt?.(this.pos) || 0);   // vent bubble columns carry you up
+    if (lift > 0) this.vz = Math.max(this.vz, lift);
     const nearSurf = this.pos.z > ceil - 0.9 && wz < 1e3;
-    if (up === 0 && nearSurf && Math.abs(w3.z) < 0.2) this.vz += (ceil - this.pos.z) * 6 * dt;   // bob at the surface
+    if (up === 0 && nearSurf && Math.abs(w3.z) < 0.2) this.vz += (ceil - this.pos.z) * 14 * dt;   // bob at the surface
     if (sprinting) { this.stamina = Math.max(0, this.stamina - P.sprint_cost * 0.8 * dt); if (this.stamina <= 0) this.staminaLock = 1.2; }
     else this.stamina = Math.min(P.stamina, this.stamina + P.stamina_regen * 0.7 * dt);
     // underwater blade: a quick slash still works
@@ -374,7 +384,7 @@ export class Player {
     let [nx, ny] = g.pushXY(this.pos.x + mv.x, this.pos.y + mv.y, this.pos.z, P.radius);
     this.pos.x = nx; this.pos.y = ny;
     this.pos.z += this.vz * dt;
-    const g2 = g.ground(nx, ny, this.pos.z + 0.6), c2 = Math.min(g.waterZ(nx, ny) - SWIM.surf, g.ceil(nx, ny, this.pos.z) - 1.7);
+    const g2 = g.ground(nx, ny, this.pos.z + 0.6), c2 = Math.min(sea(nx, ny) - SWIM.surf, g.ceil(nx, ny, this.pos.z) - 1.7);
     if (this.pos.z > c2) { this.pos.z = c2; this.vz = Math.min(this.vz, 0); }
     if (this.pos.z < g2 + 0.15) { this.pos.z = g2 + 0.15; this.vz = Math.max(this.vz, 0); }
     const hs = Math.hypot(this.vel.x, this.vel.y);
@@ -525,11 +535,11 @@ export class Player {
     }
     if (!g.region && g.world.rocksNear) for (const rk of g.world.rocksNear(c.x, c.y, R)) if (Math.abs(rk.z - c.z) < 3) g.world.crumble(rk);
   }
-  _startDig() {
-    const g = this.g, why = g.canDig(this.pos);
+  _startDig(again = false) {
+    const g = this.g, fp = this.pos.clone().addScaledVector(this.forward(), 0.75), why = g.canDig(fp);
     if (why !== true) { g.banner('', why, 1.4, true); g.audio.play('bad', 0.5); return; }
-    this.setState('dig'); this.digHits = 0; this.weapons(false);
-    this.anim.play('slash', { start: 14, end: 40, speed: 1.6, fade_in: 0.05, fade_out: 0.15, tag: 'dig' });
+    this.setState('dig'); this.digStruck = false; this.weapons(false); this.vel.multiplyScalar(0.2);
+    this.anim.play('slash', { start: 14, end: 40, speed: 1.9, fade_in: again ? 0.03 : 0.05, fade_out: 0.12, tag: 'dig' });
   }
   _startAim() {
     this.setState('aim'); this.aiming = true; this.aimReady = 0; this.weapons(true);
@@ -631,7 +641,7 @@ export class Player {
     [nx, ny] = g.pushXY(nx, ny, this.pos.z, P.radius);
     if (!cine) [nx, ny] = this._ledgeBlock(nx, ny);
     this.pos.x = nx; this.pos.y = ny;
-    this.vz -= P.gravity * dt;
+    this.vz -= P.gravity * (g.region?.gravityK ?? 1) * dt;
     this.pos.z += this.vz * dt;
     const cz = g.ceil(this.pos.x, this.pos.y, this.pos.z);
     if (this.pos.z + 1.85 > cz && cz < 1e8) { this.pos.z = Math.max(cz - 1.85, this.pos.z - 0.5); this.vz = Math.min(this.vz, 0); }

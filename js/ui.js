@@ -12,7 +12,7 @@ export class Input {
 
 const KEYMAP = {
   Space: 'jump', ShiftLeft: 'sprint', ShiftRight: 'sprint', ControlLeft: 'roll', ControlRight: 'roll', KeyC: 'roll',
-  Tab: 'lock', KeyQ: 'lock', KeyX: 'down', KeyZ: 'down', KeyE: 'interact', KeyF: 'interact', KeyR: 'shoot', Escape: 'pause', KeyP: 'pause',
+  Tab: 'lock', KeyQ: 'lock', KeyX: 'down', KeyZ: 'down', KeyE: 'interact', KeyF: 'interact', KeyR: 'shoot', Escape: 'pause', KeyP: 'pause', KeyT: 'tpout',
 };
 
 export class Controls {
@@ -165,7 +165,7 @@ export class Controls {
       if (Math.abs(ax(0)) + Math.abs(ax(1)) > 0) { mx = ax(0); my = -ax(1); }
       I.look_dx += ax(2) * 220 * dt; I.look_dy += ax(3) * 160 * dt;
       if (Math.abs(ax(2)) + Math.abs(ax(3)) > 0) this.lookIdle = 0;
-      const map = { 0: 'jump', 1: 'roll', 2: 'attack', 3: 'shoot', 4: 'lock', 5: 'interact', 6: 'aim', 7: 'attack', 9: 'pause', 10: 'sprint', 11: 'lock', 12: 'up', 13: 'down', 14: 'prev', 15: 'next' };
+      const map = { 0: 'jump', 1: 'roll', 2: 'attack', 3: 'shoot', 4: 'lock', 5: 'interact', 6: 'aim', 7: 'attack', 8: 'tpout', 9: 'pause', 10: 'sprint', 11: 'lock', 12: 'up', 13: 'down', 14: 'prev', 15: 'next' };
       for (const [i, a] of Object.entries(map)) {
         const v = gp.buttons[i] && (gp.buttons[i].pressed || gp.buttons[i].value > 0.4);
         const key = 'b' + i;
@@ -270,6 +270,31 @@ export class HUD {
     this.map = $('minimap'); this.mctx = this.map.getContext('2d'); this.mapImg = minimapImg;
     this.bannerT = 0; this.bannerDur = 0; this.hurtK = 0;
     this.screen = $('screen');
+    this.mkRoot = $('markers'); this.mkPool = []; this._mv = null;
+    this.digbar = $('digbar'); this.digFill = this.digbar.firstElementChild;
+    const tp = $('tpout'); tp.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); game.teleportOut(); });
+    tp.addEventListener('touchstart', (e) => { e.preventDefault(); e.stopPropagation(); game.teleportOut(); }, { passive: false });
+  }
+  // chest markers: a glowing diamond over each unopened chest, clamped to the screen edge when off view
+  _markers(list) {
+    const g = this.g, cam = g.camera, W = window.innerWidth, H = window.innerHeight, cp = g.camPanda();
+    if (!this._mv) this._mv = new cam.position.constructor();
+    while (this.mkPool.length < list.length) { const el = document.createElement('div'); el.className = 'mk'; el.innerHTML = '<i></i><span></span>'; this.mkRoot.appendChild(el); this.mkPool.push(el); }
+    this.mkPool.forEach((el, i) => {
+      const m = list[i];
+      if (!m) { el.style.display = 'none'; return; }
+      const v = this._mv.set(m.pos.x, m.pos.y, m.pos.z + 1.4);
+      g.W.localToWorld(v); v.project(cam);
+      let x = v.x, y = v.y, edge = false;
+      if (v.z > 1) { x = -x; y = -y; edge = true; }
+      const lim = 0.92;
+      if (edge || Math.abs(x) > lim || Math.abs(y) > lim) { const k = lim / Math.max(Math.abs(x), Math.abs(y), 1e-3); if (edge || k < 1) { x *= Math.min(1, k); y *= Math.min(1, k); } edge = true; }
+      el.style.display = 'flex';
+      el.className = 'mk ' + (m.kind || '') + (edge ? ' edge' : '');
+      el.style.transform = `translate(${((x * 0.5 + 0.5) * W).toFixed(1)}px, ${((-y * 0.5 + 0.5) * H).toFixed(1)}px) translate(-50%, -100%)`;
+      const d = Math.round(Math.hypot(m.pos.x - cp.x, m.pos.y - cp.y, m.pos.z - cp.z));
+      const sp = el.lastChild; if (sp._d !== d) { sp._d = d; sp.textContent = d + ' m'; }
+    });
   }
   banner(title, sub = '', dur = 2.5, small = false) {
     this.bTitle.textContent = title; this.bSub.textContent = sub;
@@ -326,6 +351,12 @@ export class HUD {
     const showBoss = b && b.active && g.bossState === 'fight';
     this.bossBar.style.display = showBoss ? 'block' : 'none';
     if (showBoss) { this.bossFill.style.width = (b.hp / b.maxHp * 100).toFixed(1) + '%'; this.bossBar.classList.toggle('core', b.coreT > 0); }
+    // markers, teleport-out, dig progress
+    document.body.classList.toggle('inregion', !!g.region);
+    this._markers(playing ? g.markerList() : []);
+    const dk = playing ? g.digProgress() : null;
+    this.digbar.style.display = dk != null ? 'block' : 'none';
+    if (dk != null) this.digFill.style.width = (clamp(dk, 0, 1) * 100).toFixed(0) + '%';
     // prompt / interact button
     const pr = playing ? g.currentPrompt() : null;
     this.prompt.style.display = pr && !g.touch ? 'block' : 'none';

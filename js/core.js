@@ -75,6 +75,13 @@ export class V3 {
 
 // ---------------------------------------------------------------- stop-motion clock
 // characters step at 12 fps, environment at 18 fps (2:3); logic, camera and input run every frame
+// height of the sea's swell above WATER_Z at (x, y): the same sum the water shader draws
+export function waveZ(x, y, t = CLOCK.envTime) {
+  const r = Math.hypot(x, y), calm = 1 - 0.85 * (1 - ssm(70, 76, r)), open = ssm(84, 190, r);
+  const p1 = (x * 0.94 + y * 0.34) * 0.16 + t * 1.05, p2 = (-x * 0.42 + y * 0.91) * 0.23 - t * 1.25, p3 = (x * 0.6 - y * 0.8) * 0.41 + t * 1.9;
+  return (Math.sin(p1) * (0.12 + 0.30 * open) + Math.sin(p2) * (0.08 + 0.16 * open) + Math.sin(p3) * (0.035 + 0.05 * open)) * calm;
+}
+function ssm(a, b, x) { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); }
 export const CLOCK = {
   enabled: true, t: 0, charTick: true, envTick: true, envTime: 0, envDt: 0, charDt: 0, _envAcc: 0, _charAcc: 0,
   begin(dt) {

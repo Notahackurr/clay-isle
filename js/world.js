@@ -1,7 +1,7 @@
 // The island: terrain rebuilt from the height grid, baked foliage & lanterns, instanced Meshy props
 // with wind sway, colliders and lantern lights.
 import * as THREE from 'three';
-import { C, CLOCK, TER, GROUND, Colliders, height, pathDist, hash2, vnoise, rng, ss } from './core.js';
+import { C, CLOCK, TER, GROUND, Colliders, height, pathDist, hash2, vnoise, rng, ss, clamp, lerp } from './core.js';
 import { toonify, TILE_FREQ } from './look.js';
 import { colorAt } from './ocean.js';
 
@@ -214,7 +214,7 @@ export class World {
     g.computeVertexNormals();
     const m = new THREE.MeshStandardMaterial({ vertexColors: true, map: images.clayAlb, normalMap: images.clayNrm, roughness: 0.92, metalness: 0 });
     m.normalScale.set(0.7, 0.7);
-    toonify(m, { weave: 0, fade: false });
+    toonify(m, { weave: 0, fade: false, caustic: 0.9 });
     this.terrainMat = m;
     // split into tiles that share vertex data so the camera skips tiles out of view
     const T = 8, step = Math.ceil((n - 1) / T);
@@ -245,6 +245,54 @@ export class World {
       mesh.receiveShadow = true; mesh.castShadow = false;
       this.terrain.add(mesh);
       mesh.userData.c = box.getCenter(new THREE.Vector3()); mesh.userData.r = box.getSize(new THREE.Vector3()).length() / 2;
+    }
+  }
+
+  // ---------------------------------------------------------------- digging: the ground really goes down
+  digBase(x, y) {
+    if (!this.H0) return height(x, y);
+    const n = TER.n, fx = (x - TER.x0) / TER.dx, fy = (y - TER.x0) / TER.dx;
+    if (fx < 0 || fy < 0 || fx >= n - 1 || fy >= n - 1) return height(x, y);
+    const i = fy | 0, j = fx | 0, tx = fx - j, ty = fy - i, H = this.H0, r0 = i * n, r1 = r0 + n;
+    const a = H[r0 + j] + (H[r0 + j + 1] - H[r0 + j]) * tx, b = H[r1 + j] + (H[r1 + j + 1] - H[r1 + j]) * tx;
+    return a + (b - a) * ty;
+  }
+  digAt(x, y, R, dz) {
+    const n = TER.n, dx = TER.dx, x0 = TER.x0, H = TER.H;
+    if (!this.H0) this.H0 = H.slice();
+    const tg = this.terrain.children[0].geometry, pos = tg.attributes.position, nrm = tg.attributes.normal, col = tg.attributes.color;
+    const jr = Math.ceil(R / dx) + 1, jc = Math.round((x - x0) / dx), ic = Math.round((y - x0) / dx);
+    const i0 = Math.max(1, ic - jr), i1 = Math.min(n - 2, ic + jr), j0 = Math.max(1, jc - jr), j1 = Math.min(n - 2, jc + jr);
+    const DIRT = [0.16, 0.09, 0.045], RIM = R * 1.45;
+    for (let i = i0 - 1; i <= i1 + 1; i++) for (let j = j0 - 1; j <= j1 + 1; j++) {
+      const k = i * n + j, d = Math.hypot(x0 + j * dx - x, x0 + i * dx - y);
+      if (d < R) { const w = 0.5 + 0.5 * Math.cos(Math.PI * d / R); H[k] -= dz * w; }
+      else if (d < RIM && H[k] >= this.H0[k] - 0.01) H[k] += 0.05 * Math.sin(Math.PI * (d - R) / (RIM - R));   // the spoil heap around the lip
+      if (d < RIM) {
+        pos.setZ(k, H[k]);
+        const dug = clamp((this.H0[k] - H[k]) / 0.6, 0, 1) * (d < R ? 1 : 0.5);
+        if (dug > 0) col.setXYZ(k, lerp(col.getX(k), DIRT[0], dug * 0.5), lerp(col.getY(k), DIRT[1], dug * 0.5), lerp(col.getZ(k), DIRT[2], dug * 0.5));
+      }
+    }
+    for (let i = i0 - 1; i <= i1 + 1; i++) for (let j = j0 - 1; j <= j1 + 1; j++) {
+      const k = i * n + j, gx = (H[k + 1] - H[k - 1]) / (2 * dx), gy = (H[k + n] - H[k - n]) / (2 * dx), L = Math.hypot(gx, gy, 1);
+      nrm.setXYZ(k, -gx / L, -gy / L, 1 / L);
+    }
+    pos.needsUpdate = nrm.needsUpdate = col.needsUpdate = true;
+    for (const m of this.terrain.children) { const b = m.geometry.boundingBox; if (b.min.x - 3 < x && b.max.x + 3 > x && b.min.y - 3 < y && b.max.y + 3 > y) { b.min.z = Math.min(b.min.z, height(x, y) - 1); m.geometry.boundingSphere = b.getBoundingSphere(new THREE.Sphere()); } }
+    // grass blades in the hole are gone
+    const G = this.grassDig;
+    if (G) {
+      const P = G.P, sc = G.sc, gone = new Set(), lx = x / sc, ly = y / sc, lr = (R * 0.95) / sc;
+      for (let v = 0; v < G.nv; v++) { const ax = P[v * 3] - lx, ay = P[v * 3 + 1] - ly; if (ax * ax + ay * ay < lr * lr) gone.add(G.root[v]); }
+      if (gone.size) { for (let v = 0; v < G.nv; v++) if (gone.has(G.root[v])) P[v * 3 + 2] = -32000; G.pa.needsUpdate = true; }
+    }
+    const m4 = new THREE.Matrix4(), z0 = new THREE.Matrix4().makeScale(0, 0, 0), pv = new THREE.Vector3();
+    for (const gc of this.newGrass || []) {
+      if (gc.c.distanceTo(pv.set(x, y, gc.c.z)) > gc.r + R) continue;
+      let ch = false;
+      for (let i = 0; i < gc.n; i++) { gc.im.getMatrixAt(i, m4); pv.setFromMatrixPosition(m4); if (Math.hypot(pv.x - x, pv.y - y) < R * 1.05) { gc.im.setMatrixAt(i, z0); ch = true; } }
+      if (ch) gc.im.instanceMatrix.needsUpdate = true;
     }
   }
 
@@ -286,6 +334,8 @@ export class World {
     for (let t = 0; t < nt; t++) { const a = find(I[t * 3]); par[find(I[t * 3 + 1])] = a; par[find(I[t * 3 + 2])] = a; }
     const hash = (x) => { x = Math.imul(x ^ (x >>> 16), 0x45d9f3b); x = Math.imul(x ^ (x >>> 16), 0x45d9f3b); return (x ^ (x >>> 16)) >>> 0; };
     const tkey = new Uint32Array(nt); for (let t = 0; t < nt; t++) tkey[t] = hash(find(I[t * 3]));
+    const root = new Int32Array(nv); for (let v = 0; v < nv; v++) root[v] = find(v);
+    this.grassDig = { P, sc, nv, root };
     const tiles = new Map();
     for (let t = 0; t < nt; t++) {
       const v = I[t * 3], key = Math.floor(P[v * 3] / CELL) + ',' + Math.floor(P[v * 3 + 1] / CELL);
@@ -295,6 +345,7 @@ export class World {
     const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, side: THREE.DoubleSide });
     toonify(mat, { weave: 0.14, scale: TILE_FREQ * sc, fade: 2.6, sway: 0.16 });
     const pa = new THREE.BufferAttribute(P, 3), na = new THREE.BufferAttribute(N, 3, true), ca = new THREE.BufferAttribute(col, 3);
+    this.grassDig.pa = pa;
     const bend = new Float32Array(nv);
     for (let v = 0; v < nv; v++) { const h = (P[v * 3 + 2] * sc - height(P[v * 3] * sc, P[v * 3 + 1] * sc)) / sc; bend[v] = Math.min(2, Math.max(0, h)) ** 1.5; }
     const ba = new THREE.BufferAttribute(bend, 1);

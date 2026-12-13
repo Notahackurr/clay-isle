@@ -41,9 +41,9 @@ export function caveAt(i, j) {
 
 // sunken places worth swimming to: each has a pearl chest under a shaft of light; three pearls grow a heart
 export const SITE_CELL = 95;
-const SITE_KINDS = ['wreck', 'reef', 'stacks', 'shrine', 'grove'];
+const SITE_KINDS = ['wreck', 'reef', 'stacks', 'shrine', 'grove', 'vents', 'ribs'];
 export function siteAt(i, j) {
-  if (hash2(i, j, 91) > 0.62) return null;
+  if (hash2(i, j, 91) > 0.8) return null;
   const x = (i + 0.2 + 0.6 * hash2(i, j, 92)) * SITE_CELL, y = (j + 0.2 + 0.6 * hash2(i, j, 93)) * SITE_CELL, r = Math.hypot(x, y);
   if (r < 112 || r > SEA.BOTTOMLESS_R - 70) return null;
   const z = height(x, y);
@@ -372,6 +372,39 @@ export class Ocean {
       }
       cx = Math.cos(h / 57.3 + 3.14) * 2.6; cy = Math.sin(h / 57.3 + 3.14) * 2.6;
       for (let k = 0; k < 4; k++) { const a = H(40 + k) * 6.28, d = 10 + H(50 + k) * 4; rock(Math.cos(a) * d, Math.sin(a) * d, 0.7 + H(60 + k) * 0.6); }
+    } else if (s.kind === 'vents') {
+      // a field of warm chimneys breathing columns of bubbles: swim into one and it carries you up
+      s.vents = []; const n = 3 + Math.floor(H(1) * 3);
+      for (let k = 0; k < n; k++) {
+        const a = k / n * 6.28 + H(10 + k), d = 4 + H(20 + k) * 7, dx = Math.cos(a) * d, dy = Math.sin(a) * d, base = at(dx, dy) - 0.4, sc = 1.6 + H(30 + k) * 1.4, tall = 2.5 + H(40 + k) * 4;
+        const st = tint(A.make('stalag', root, [dx, dy, base], H(50 + k) * 360, sc), [0.32, 0.22, 0.2], 0.1); st.scale.z = tall / 1.6;
+        solid(dx, dy, 0.48 * sc, tall, 0, base);
+        const ring = fxMesh(ringGeo(0.2, 0.75 * sc * 0.5 + 0.3, 24), [2.4, 1.1, 0.4, 0.9], 0.6, root); ring.position.set(dx, dy, base + tall + 0.05);
+        s.vents.push({ x: s.x + dx, y: s.y + dy, z0: s.z + base + tall, ring });
+      }
+      // the rising bubbles: one instanced cloud for the whole field
+      const NB = 26 * n, geo = new THREE.SphereGeometry(0.16, 8, 6), mat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.75, 0.95, 1.1), transparent: true, opacity: 0.55, depthWrite: false });
+      s.bub = new THREE.InstancedMesh(geo, mat, NB); s.bub.frustumCulled = false; root.add(s.bub);
+      s.bubD = Array.from({ length: NB }, (_, k) => ({ v: k % n, ph: H(300 + k), ox: (H(400 + k) - 0.5) * 1.2, oy: (H(500 + k) - 0.5) * 1.2, sp: 2.5 + H(600 + k) * 2, s: 0.6 + H(700 + k) }));
+      cx = Math.cos(H(5) * 6.28) * 1.8; cy = Math.sin(H(5) * 6.28) * 1.8;
+      for (let k = 0; k < 5; k++) { const a = H(80 + k) * 6.28, d = 9 + H(90 + k) * 5; rock(Math.cos(a) * d, Math.sin(a) * d, 0.6 + H(95 + k) * 0.7); }
+    } else if (s.kind === 'ribs') {
+      // the bones of something enormous: an avenue of arching ribs with the pearl in its belly
+      const h = H(1) * 6.28, ax = Math.cos(h), ay = Math.sin(h), n = 6 + Math.floor(H(2) * 3), span = 4.5 + H(3) * 1.5;
+      const bone = new THREE.MeshStandardMaterial({ color: new THREE.Color(0.86, 0.8, 0.68), roughness: 0.9 });
+      for (let k = 0; k < n; k++) {
+        const t = (k - (n - 1) / 2) * 3.1, sz = span * (1 - 0.5 * Math.abs(k - (n - 1) / 2) / n);
+        for (const side of [-1, 1]) {
+          const bx = ax * t - ay * side * sz, by = ay * t + ax * side * sz, bz = at(bx, by) - 0.4;
+          const curve = new THREE.CatmullRomCurve3([V(bx, by, bz), V(bx - ay * side * 0.8, by + ax * side * 0.8, bz + sz * 0.9), V(ax * t - ay * side * sz * 0.35, ay * t + ax * side * sz * 0.35, bz + sz * 1.7)]);
+          const m = new THREE.Mesh(new THREE.TubeGeometry(curve, 12, 0.42 - k * 0.01, 7), bone); root.add(m);
+          solid(bx, by, 0.5, sz * 1.2, 0, bz);
+        }
+      }
+      // the skull at the head of the avenue
+      const sk = A.make('rocks', root, [ax * (n * 1.6 + 2), ay * (n * 1.6 + 2), at(ax * (n * 1.6 + 2), ay * (n * 1.6 + 2)) - 0.5], h * 57.3, 2.4);
+      tint(sk, [0.86, 0.8, 0.68], 0.05); solid(ax * (n * 1.6 + 2), ay * (n * 1.6 + 2), 2.8, 3.6, 2, at(ax * (n * 1.6 + 2), ay * (n * 1.6 + 2)) - 0.5);
+      for (let k = 0; k < 8; k++) { const a = H(140 + k) * 6.28, d = 7 + H(160 + k) * 6; A.make('kelp', root, [Math.cos(a) * d, Math.sin(a) * d, at(Math.cos(a) * d, Math.sin(a) * d) - 0.1], H(170 + k) * 360, 1.2 + H(180 + k) * 1.4); }
     } else {
       // a towering kelp forest with the pearl hidden in its heart
       for (let k = 0; k < 42; k++) {
@@ -399,7 +432,18 @@ export class Ocean {
       if (!this.sites.has(key)) { this._siteMesh(s); this.sites.set(key, s); }
     }
     for (const [key, s] of this.sites) if (!live.has(key)) { s.mesh.removeFromParent(); for (const q of s.cols) g.world.col.remove(q); this.sites.delete(key); }
+    const tt = CLOCK.envTime;
     for (const s of this.sites.values()) {
+      if (s.bub) {
+        const n = s.vents.length;
+        s.bubD.forEach((b, k) => {
+          const v = s.vents[b.v], top = C.WATER_Z - 0.2 - v.z0, f = ((tt * b.sp / top + b.ph) % 1), z = v.z0 + f * top;
+          this._m.compose(this._p.set(v.x - s.x + b.ox * (0.4 + f) + Math.sin(tt * 3 + k) * 0.15, v.y - s.y + b.oy * (0.4 + f), z - s.z), this._q.identity(), this._s.setScalar(b.s * (0.6 + f)));
+          s.bub.setMatrixAt(k, this._m);
+        });
+        s.bub.instanceMatrix.needsUpdate = true;
+        for (const v of s.vents) { const k = 0.7 + 0.3 * Math.sin(tt * 4 + v.x); v.ring.material.uniforms.cs.value.set(k, k, k, 1); }
+      }
       const c = s.chest; c.t += dt;
       if (!c.opened) { const k = 0.6 + 0.4 * Math.sin(c.t * 3); c.glow.material.uniforms.cs.value.set(k, k, k, 1); c.beam.material.uniforms.cs.value.set(1, 1, 1, 0.6 + 0.4 * Math.sin(c.t * 0.9)); }
       else if (c.node.visible) {
@@ -421,6 +465,12 @@ export class Ocean {
     c.opened = true; c.openT = 0; this.g.items.openChest(c);
     for (const s of this.sites.values()) if (s.chest === c) { const q = s.cols.pop(); if (q && q[3] === 'chest') this.g.world.col.remove(q); }
     return true;
+  }
+  // upward speed of the bubble column at p, if any
+  liftAt(p) {
+    for (const s of this.sites.values()) if (s.vents && Math.hypot(p.x - s.x, p.y - s.y) < 30)
+      for (const v of s.vents) { const d = Math.hypot(p.x - v.x, p.y - v.y); if (d < 1.9 && p.z > v.z0 - 1.5) return 7.5 * (1 - d / 2.4); }
+    return 0;
   }
   sitesNear(p, R) { const out = []; for (const s of this.sites.values()) if (Math.hypot(p.x - s.x, p.y - s.y) < R) out.push(s); return out; }
 

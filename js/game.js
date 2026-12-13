@@ -1,6 +1,6 @@
 // Clay Isle (web) - boot, main loop, modes, relic flow, camera rig and shared queries.
 import * as THREE from 'three';
-import { C, CLOCK, clamp, damp, lerp, wrapDeg, height, setGrid, rand, mergeGrid, GROUND, groundAt, waterAt, ceilAt, darkness, SEA, hash2, TAU } from './core.js';
+import { C, CLOCK, clamp, damp, lerp, wrapDeg, height, setGrid, rand, mergeGrid, GROUND, groundAt, waterAt, ceilAt, darkness, SEA, hash2, TAU, TER } from './core.js';
 import { Ocean } from './ocean.js';
 import { Items } from './items.js';
 import { Maze, Chasm } from './regions.js';
@@ -269,6 +269,7 @@ export class Game {
     const inp = this.controls.poll(dt);
     if (this.mode === 'title') { if (inp.pressed.has('start') || inp.pressed.has('jump') || inp.pressed.has('interact')) this.start(); }
     else if ((this.mode === 'play' || this.mode === 'pause') && inp.pressed.has('pause')) this.pause(this.mode === 'play');
+      if (this.mode === 'play' && inp.pressed.has('tpout')) this.teleportOut();
     else if (this.mode === 'pause' && inp.pressed.has('start')) this.pause(false);
     let gdt = dt;
     if (this.hitstopT > 0) { this.hitstopT -= dt; gdt = dt * 0.08; }
@@ -487,10 +488,12 @@ export class Game {
     this.audio.play('portal', 0.7, 1.4);
     this._transition(() => {
       this.caveFrom = cave;
-      this._setRegion(new Maze(this, cave));
+      const easy = !this.items.has('shovel');   // the cave that gives you the shovel is always the gentlest one
+      this.items.s.caves = (this.items.s.caves || 0) + 1; this.items.save();
+      this._setRegion(new Maze(this, cave, { easy }));
       this.player._startSwim();
       this._snapCam();
-      this.banner('Sea Cave', this.items.s.prizes < 4 ? 'Treasure in the deepest chamber. The ring leads out.' : 'Crystal in the dead ends. The ring leads out.', 3);
+      this.banner('Sea Cave', this.region?.easy ? 'Something glints at the end of the tunnel. Press T to teleport out.' : this.items.s.prizes < 4 ? 'Treasure in the deepest chamber. The ring leads out.' : 'Crystal in the dead ends. The ring leads out.', 3);
     });
   }
   leaveRegion() {
@@ -513,7 +516,7 @@ export class Game {
         const top = this.digStack.pop() || { kind: 'island', x: C.SITES.spawn.x, y: C.SITES.spawn.y };
         if (top.kind === 'island') {
           this._setRegion(null);
-          p.teleport(top.x, top.y + 1.2, null);
+          this._besideHole(top);
           this.banner('', 'Surface', 1.4, true);
         } else {
           const C2 = new Chasm(this, top.layer, top.seed);
@@ -526,14 +529,59 @@ export class Game {
       this._snapCam();
     });
   }
+  // straight back to the surface from any cave or chasm layer
+  teleportOut() {
+    const R = this.region;
+    if (!R || this._xfer || this.mode !== 'play') return;
+    if (R.kind === 'maze') { this.leaveRegion(); return; }
+    const top = this.digStack[0] || { kind: 'island', x: C.SITES.spawn.x, y: C.SITES.spawn.y };
+    this.digStack = [];
+    this.audio.play('portal', 0.7, 1.2);
+    this._transition(() => {
+      const p = this.player;
+      this._setRegion(null);
+      this._besideHole(top); p._toMove?.();
+      this.banner('', 'Back on the surface', 1.6, true);
+      this._snapCam();
+    }, 0.4);
+  }
+  _besideHole(top) {
+    let bx = top.x + 3.6, by = top.y;
+    for (let a = 0; a < 16; a++) { const r = 3.4 + (a >> 3) * 1.6, x = top.x + Math.cos(a * 0.785) * r, y = top.y + Math.sin(a * 0.785) * r; if (height(x, y) > this.world.digBase(x, y) - 0.15 && height(x, y) > C.WATER_Z + 0.3) { bx = x; by = y; break; } }
+    this.player.teleport(bx, by, null);
+  }
+  markerList() {
+    const R = this.region, out = [];
+    if (R) { for (const c of R.chests) if (!c.opened) out.push({ pos: c.pos, kind: c.kind === 'weapon' ? '' : c.kind === 'pearl' ? 'pearl' : 'gem' }); return out; }
+    const pp = this.player.pos;
+    for (const s of this.ocean.sites.values()) { const c = s.chest; if (!c.opened && c.pos.distanceTo(pp) < 50) out.push({ pos: c.pos, kind: 'pearl' }); }
+    return out;
+  }
+  digProgress() { const p = this.player; return p.digShowT > 0 ? p.digK : null; }
+  // one shovel strike: the ground goes down where you dig; deep enough and it gives way
+  digStrike(pt) {
+    const why = this.canDig(pt);
+    if (why !== true) { this.banner('', why, 1.4, true); this.audio.play('bad', 0.5); return false; }
+    const R = this.region, p = this.player;
+    let depth, need;
+    if (R) { R.digAt(pt.x, pt.y, 1.8, 0.45); depth = R.digDepth(pt.x, pt.y); need = 3.0; }
+    else { this.world.digAt(pt.x, pt.y, 1.9, 0.45); depth = this.world.digBase(pt.x, pt.y) - height(pt.x, pt.y); need = Math.min(3.4, this.world.digBase(pt.x, pt.y) - C.WATER_Z - 0.8); }
+    p.digK = depth / need; p.digShowT = 2.5;
+    if (depth >= need) { p.digShowT = 0; this.digDown(pt); return 'broke'; }
+    return true;
+  }
   canDig(pt) {
     const R = this.region;
     if (R) {
       if (R.kind !== 'chasm') return 'Nothing to dig here.';
-      return R.onFloor() ? true : 'Dig from the chasm floor.';
+      if (!R.onFloor()) return 'Dig from the chasm floor.';
+      return R.canDigAt(pt.x, pt.y);
     }
-    if (this.player.state !== 'move' || !this.player.onGround) return 'Stand on solid ground.';
-    if (this.waterZ(pt.x, pt.y) - height(pt.x, pt.y) > -0.05) return 'Too wet to dig.';
+    if (!['move', 'dig'].includes(this.player.state) || !this.player.onGround) return 'Stand on solid ground.';
+    const ext = -TER.x0 - 4;
+    if (Math.abs(pt.x) > ext || Math.abs(pt.y) > ext) return 'The ground is too hard out here.';
+    if (this.world.digBase(pt.x, pt.y) - C.WATER_Z < 1.6) return 'Too close to the sea: the hole would flood.';
+    if (this.world.col.near(pt.x, pt.y, 3).some((c) => Math.hypot(pt.x - c[0], pt.y - c[1]) < c[2] + 1.0)) return 'Too rocky. Try open ground.';
     if (Math.hypot(pt.x, pt.y) < C.SEAL_R + 3) return 'Too hard to dig.';
     const pit = this.trialByKey.mob;
     if (Math.hypot(pt.x - pit.x, pt.y - pit.y) < pit.R + 2) return 'Too hard to dig.';
@@ -557,7 +605,7 @@ export class Game {
       this._setRegion(new Chasm(this, layer, R ? R.seed : this.digSeed));
       this.player._toMove();
       this._snapCam();
-      this.banner(`Chasm layer ${layer}`, layer === 1 ? 'Long drops hurt. Vines climb back up.' : 'Reach the floor to dig deeper.', 3);
+      this.banner(`Chasm layer ${layer}`, `${this.region.flavor()} Press T to teleport out.`, 3.4);
     }, 0.45);
   }
   // ---------------- wildlife: crabs on the beaches, beetles in the woods, bats by night, eels in the deep

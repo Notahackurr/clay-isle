@@ -264,14 +264,16 @@ function buildVine(region, v, R, budCol = null) {
 const CAVE_KINDS = ['warren', 'grotto', 'rift', 'loop'];
 const CAVE_THEMES = ['kelp', 'crystal', 'lichen', 'coral'];
 export class Maze extends Region {
-  constructor(g, cave) {
+  constructor(g, cave, opts = {}) {
     super(g, 'maze', 30000, 0);
     const seed = cave.seed || 7, R = rng(seed);
+    this.easy = !!opts.easy;
     this.cave = cave; this.water = true; this.lampPower = 95;
     const R0 = rng((Math.imul(seed, 0x9e3779b1) ^ 0x5bd1e995) >>> 0); R0(); R0();
     this.style = STYLES[Math.floor(R0() * STYLES.length)];
     this.shape = CAVE_KINDS[Math.floor(R0() * CAVE_KINDS.length)];
     this.theme = CAVE_THEMES[Math.floor(R0() * CAVE_THEMES.length)];
+    if (this.easy) { this.shape = 'warren'; this.theme = 'crystal'; }
     this.hues = [pick(R, HUES), pick(R, HUES), pick(R, HUES)];
     this.ns = seed % 577;
     this.nodes = []; this.edges = []; this.pillars = []; this.air = null;
@@ -285,7 +287,7 @@ export class Maze extends Region {
   _edge(a, b, rm = 2.6, vs = 1) { this.edges.push([a, b, rm, vs]); }
   // a grid maze of twisting tunnels and small chambers
   _warren(R) {
-    const N = 6 + Math.floor(R() * 3), CELL = 15, open = new Uint8Array(N * N), seen = new Uint8Array(N * N);
+    const N = this.easy ? 3 : 6 + Math.floor(R() * 3), CELL = this.easy ? 13 : 15, open = new Uint8Array(N * N), seen = new Uint8Array(N * N);
     const DIRS = [[1, 0, 1, 4], [0, 1, 2, 8], [-1, 0, 4, 1], [0, -1, 8, 2]];
     const stack = [0]; seen[0] = 1;
     while (stack.length) {
@@ -299,7 +301,7 @@ export class Maze extends Region {
     for (let c = 0; c < N * N; c++) {
       const i = c % N, j = (c / N) | 0;
       this._node((i + 0.5) * CELL + (R() - 0.5) * CELL * 0.42, (j + 0.5) * CELL + (R() - 0.5) * CELL * 0.42,
-        c === 0 ? 0 : (vnoise(i * 0.55 + 3, j * 0.55, this.ns) - 0.5) * 22 + (R() - 0.5) * 4, c === 0 ? 5.5 : 3.8 + R() * 2.8, 0.9 + R() * 0.35);
+        c === 0 ? 0 : ((vnoise(i * 0.55 + 3, j * 0.55, this.ns) - 0.5) * 22 + (R() - 0.5) * 4) * (this.easy ? 0.3 : 1), c === 0 ? 5.5 : 3.8 + R() * 2.8, 0.9 + R() * 0.35);
     }
     for (let c = 0; c < N * N; c++) { if (open[c] & 1) this._edge(c, c + 1, 2.5 + R() * 1.3); if (open[c] & 2) this._edge(c, c + N, 2.5 + R() * 1.3); }
   }
@@ -543,11 +545,11 @@ export class Maze extends Region {
     this._chest(e.x, e.y, this._at(F, e.x, e.y), 'weapon', `maze:${this.cave.seed}:end`, 1.5);
     for (let c = 1; c < this.nodes.length; c++) {
       if (c === this.end || (air && c === air.node)) continue;
-      if (this.adj[c].length === 1 && R() < 0.5) { const nd = this.nodes[c]; this._chest(nd.x, nd.y, this._at(F, nd.x, nd.y), 'gems', `maze:${this.cave.seed}:${c}`); }
+      if (this.adj[c].length === 1 && R() < 0.5 && !this.easy) { const nd = this.nodes[c]; this._chest(nd.x, nd.y, this._at(F, nd.x, nd.y), 'gems', `maze:${this.cave.seed}:${c}`); }
     }
     const far = [];
     for (let c = 0; c < this.nodes.length; c++) if (this.dist[c] > 3 && !(air && c === air.node)) far.push(c);
-    for (let k = 0; k < Math.min(far.length, 2 + Math.floor(this.nodes.length / 12)); k++) {
+    for (let k = 0; k < (this.easy ? 0 : Math.min(far.length, 2 + Math.floor(this.nodes.length / 12))); k++) {
       const nd = this.nodes[far[Math.floor(R() * far.length)]];
       this.foes.push(new Foe(g, 'eel', nd.x, nd.y, nd.z, 'region'));
     }
@@ -587,6 +589,7 @@ export class Maze extends Region {
   }
   objective() {
     const left = this.chests.filter((c) => !c.opened && c.kind === 'weapon').length;
+    if (this.easy && left) return 'Sea cave: follow the glow to the chest at the end';
     const name = { warren: 'Sea cave', grotto: 'Flooded grotto', rift: 'Sea rift', loop: 'Ring cave' }[this.shape];
     const hint = { warren: 'find the treasure in the deepest chamber', grotto: 'there is air under the dome; the treasure lies at the end of a gallery', rift: 'follow the rift down to its end', loop: 'the ring hides a passage to its heart' }[this.shape];
     return left ? `${name}: ${hint}` : `${name}: the treasure is yours. Swim back to the portal`;
@@ -613,7 +616,8 @@ export class Chasm extends Region {
     this.rTop = this.shape === 'crater' ? 60 + R() * 8 : 44 + R() * 10; this.rBot = this.rTop * (this.shape === 'crater' ? 1.15 + R() * 0.1 : 1.35 + R() * 0.2);
     this.a0 = R() * TAU;
     this.ns = (seed + layer * 13) % 997;
-    this.plats = []; this.stems = []; this.chain = [];
+    this.plats = []; this.stems = []; this.chain = []; this.holes = []; this.floaters = []; this.eyes = [];
+    this.weird = Math.min(6, layer - 1); this.gravityK = this.weird >= 4 ? 0.62 : 1;
     if (this.floorKind === 'lake') { const a = R() * TAU; this.lake = { x: this.O.x + Math.cos(a) * this.rBot * 0.22, y: this.O.y + Math.sin(a) * this.rBot * 0.22, r: this.rBot * (0.28 + R() * 0.1) }; this.lake.level = this._rawFloor(this.lake.x, this.lake.y) + 1.4; }
     this._layout(R); this._index(); this._build(R);
     const fk = Math.pow(0.85, layer - 1), fc = mix3([0.55, 0.42, 0.85], this.hues[0], 0.35);
@@ -649,12 +653,39 @@ export class Chasm extends Region {
     return h + 22 * Math.pow(ss(0.6, 1.02, t), 1.7);
   }
   floorZ(x, y) {
+    let h = this._baseFloor(x, y);
+    for (const q of this.holes) { const d = Math.hypot(x - q.x, y - q.y); if (d < q.r) h -= q.d * (0.5 + 0.5 * Math.cos(Math.PI * d / q.r)); }
+    return h;
+  }
+  _baseFloor(x, y) {
     let h = this._rawFloor(x, y);
     const L = this.lake;
     if (L) { const d = Math.hypot(x - L.x, y - L.y) / L.r, w = 1 + 0.25 * (vnoise(x * 0.06, y * 0.06, this.ns + 40) - 0.5); if (d < 1.3 * w) h = lerp(h, L.level - 4.5 + 3 * d * d, ss(1.3 * w, 0.85 * w, d)); }
     return h;
   }
-  waterZ(x, y) { const L = this.lake; return L && Math.hypot(x - L.x, y - L.y) < L.r * 1.5 && this.floorZ(x, y) < L.level ? L.level : -1e9; }
+  waterZ(x, y) { const L = this.lake; return L && Math.hypot(x - L.x, y - L.y) < L.r * 1.5 && this._baseFloor(x, y) < L.level ? L.level : -1e9; }
+  // ---------------------------------------------------------------- digging down from the floor
+  canDigAt(x, y) {
+    if (this.wet(x, y)) return 'Too wet to dig.';
+    if (this.stems.some((s) => Math.hypot(x - s.x, y - s.y) < s.r * (1 + s.fl) + 1.2)) return 'Too close to the stem.';
+    if (this.col.near(x, y, 3).some((c) => Math.hypot(x - c[0], y - c[1]) < c[2] + 0.8)) return 'Too rocky. Try open ground.';
+    return true;
+  }
+  digDepth(x, y) { return this._baseFloor(x, y) - this.floorZ(x, y); }
+  digAt(x, y, r, dz) {
+    this.holes.push({ x, y, r, d: dz });
+    const F = this.floorG; if (!F) return;
+    const pos = F.geo.attributes.position, col = F.geo.attributes.color, R2 = r * 1.1;
+    const i0 = Math.max(0, Math.floor((x - R2 - F.x0) / F.G)), i1 = Math.min(F.n - 1, Math.ceil((x + R2 - F.x0) / F.G));
+    const j0 = Math.max(0, Math.floor((y - R2 - F.y0) / F.G)), j1 = Math.min(F.n - 1, Math.ceil((y + R2 - F.y0) / F.G));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const k = j * F.n + i, vx = F.x0 + i * F.G, vy = F.y0 + j * F.G, d = Math.hypot(vx - x, vy - y);
+      if (d > R2) continue;
+      pos.setZ(k, this.floorZ(vx, vy));
+      const w = 0.35 * (1 - d / R2); col.setXYZ(k, lerp(col.getX(k), 0.09, w), lerp(col.getY(k), 0.06, w), lerp(col.getZ(k), 0.05, w));
+    }
+    pos.needsUpdate = col.needsUpdate = true; F.geo.computeVertexNormals();
+  }
   wet(x, y) { return this.waterZ(x, y) > this.floorZ(x, y) - 0.2; }
   // ---------------------------------------------------------------- the route down
   _clash(p, skip) {
@@ -832,7 +863,8 @@ export class Chasm extends Region {
   // side caches, bounce caps and wild fungi off the route
   _extras(R) {
     const O = this.O, TOP = this.TOP, main = this.chain.filter((p) => p.kind === 'fungus' || p.kind === 'bracket');
-    for (let k = 0; k < 3 + (this.layer > 2 ? 1 : 0); k++) {
+    if (this.weird >= 2) this._skyPaths(R, main);
+    for (let k = 0; k < 3 + Math.min(4, this.layer - 1); k++) {
       const base = main[2 + Math.floor(R() * Math.max(1, main.length - 3))];
       if (!base) break;
       for (let tries = 0; tries < 14; tries++) {
@@ -863,6 +895,25 @@ export class Chasm extends Region {
       else { const rr = Math.sqrt(R()) * this.rBot * 0.7, x = O.x + Math.cos(a) * rr, y = O.y + Math.sin(a) * rr; p = this._cap(x, y, this.floorZ(x, y) + 9 + R() * 40, 3.5 + R() * 4.5, { wild: true }); if (!this._inside(p, 2) || this.wet(x, y)) continue; }
       if (this.plats.some((q) => Math.hypot(q.x - p.x, q.y - p.y) < q.r + p.r + 2 && Math.abs(q.z - p.z) < 9) || this._clash(p, null)) continue;
       this.plats.push(p);
+    }
+  }
+  // stepping stones of floating rock that climb away from the route to a cache in the air
+  _skyPaths(R, main) {
+    const n = 1 + Math.floor(this.weird / 2);
+    for (let k = 0; k < n; k++) {
+      let cur = main[1 + Math.floor(R() * Math.max(1, main.length - 2))]; if (!cur) return;
+      const steps = 2 + Math.floor(R() * 3); let a = R() * TAU;
+      for (let i = 0; i < steps; i++) {
+        let p = null;
+        for (let tries = 0; tries < 12 && !p; tries++) {
+          const r2 = 2.2 + R() * 1.4, aa = a + (R() - 0.5) * 1.6, dd = cur.r + r2 + 1.0 + R() * 0.8;
+          const q = { x: cur.x + Math.cos(aa) * dd, y: cur.y + Math.sin(aa) * dd, z: cur.z + 0.6 + R() * 0.7, r: r2, kind: 'float', thick: 1.6 + R() * 1.4, hue: pick(R, this.hues) };
+          if (this._inside(q, 1.5) && !this._clash(q, cur) && q.z - q.thick > this.floorZ(q.x, q.y) + 1.5 && q.z < this.TOP - 6) { p = q; a = aa; }
+        }
+        if (!p) break;
+        if (i === steps - 1) { p.chest = true; p.pearl = k === 0; }
+        this.plats.push(p); cur = p;
+      }
     }
   }
   _vine(up, low) {
@@ -937,7 +988,8 @@ export class Chasm extends Region {
       const sh = this.hues[(i + j) % 3];
       fc[k * 3] = c[0] + spark * sh[0] * 0.5; fc[k * 3 + 1] = c[1] + spark * sh[1] * 0.5; fc[k * 3 + 2] = c[2] + spark * sh[2] * 0.5;
     }
-    root.add(gridMesh(nf, nf, O.x - ext, O.y - ext, FG, H, fc, null, false, vcMat(g, 1.1)));
+    const fm = gridMesh(nf, nf, O.x - ext, O.y - ext, FG, H, fc, null, false, vcMat(g, 1.1)); root.add(fm);
+    this.floorG = { geo: fm.geometry, n: nf, x0: O.x - ext, y0: O.y - ext, G: FG };
     // the glowing lake
     if (lake) {
       const lm = toonify(new THREE.MeshStandardMaterial({ color: new THREE.Color(0.02, 0.1, 0.12), emissive: new THREE.Color(this.hues[0][0] * 0.16, this.hues[0][1] * 0.16, this.hues[0][2] * 0.16), roughness: 0.1, metalness: 0.2, transparent: true, opacity: 0.86 }), { weave: 0, fade: false });
@@ -982,6 +1034,16 @@ export class Chasm extends Region {
         for (let k = 0; k < 7; k++) { const a = R() * TAU, d = p.r * (0.72 + R() * 0.2); A.make('rocks', root, [p.x + Math.cos(a) * d, p.y + Math.sin(a) * d, p.z - 0.25], rand(0, 360), 0.6 + R() * 0.8); }
         continue;
       }
+      if (p.kind === 'float') {
+        const m = own(new THREE.Mesh(shelfGeo(p.r, p.thick, 0.3, p.x * 0.3, 0.1), rockMat)); m.position.set(p.x, p.y, p.z); root.add(m);
+        const moss = fxMesh(ringGeo(0, p.r * 0.9, 32), [p.hue[0] * 0.7, p.hue[1] * 0.7, p.hue[2] * 0.7, 0.5], 0.5, root); moss.position.set(p.x, p.y, p.z + 0.04);
+        for (let k = 0; k < 3; k++) { const a = R() * TAU, d = R() * p.r * 0.4, st = A.make('stalag', root, [p.x + Math.cos(a) * d, p.y + Math.sin(a) * d, p.z - p.thick * 0.6], rand(0, 360), 0.8 + R() * 1.2); st.rotation.x = Math.PI; }
+        this.floaters.push({ o: m, ph: R() * 9, z0: p.z, amp: 0, spin: 0 });
+        halo[hi][0].push([p.x, p.y, p.z - p.thick]); halo[hi][1].push(p.r * 1.4);
+        this.lights.push({ pos: V(p.x, p.y, p.z + 2), col: p.hue, k: 22, dist: 14 });
+        if (p.chest) this._chest(p.x, p.y, p.z, p.pearl ? 'pearl' : 'gems', `chasm:${this.seed}:${this.layer}:${this.plats.indexOf(p)}`);
+        continue;
+      }
       if (p.kind === 'deck') { const dg = shelfGeo(p.r * 1.12, p.thick, 0.12, p.x * 0.1, 0, 14).translate(p.x, p.y, p.z); dg.deleteAttribute('uv'); decks.push(dg); continue; }
       if (p.kind === 'bracket') {
         const m = new THREE.Mesh(shelfGeo(p.r, p.thick, 0.16, hi + p.z, 0.12), clayMaterial([lerp(0.5, p.hue[0], 0.35), lerp(0.42, p.hue[1], 0.3), lerp(0.46, p.hue[2], 0.3)], 0.85));
@@ -1001,7 +1063,7 @@ export class Chasm extends Region {
         halo[hi][0].push([p.x, p.y, p.z - p.s * 0.45]); halo[hi][1].push(p.r * 1.7);
       }
       if (!p.wild) this.lights.push({ pos: V(p.x, p.y, p.z - 1.6), col: p.hue, k: p.bounce ? 40 : 34, dist: 26 });
-      if (p.chest) this._chest(p.x, p.y, this._surf(p, 0), 'gems', `chasm:${this.seed}:${this.layer}:${this.plats.indexOf(p)}`);
+      if (p.chest) this._chest(p.x, p.y, this._surf(p, 0), p.pearl ? 'pearl' : 'gems', `chasm:${this.seed}:${this.layer}:${this.plats.indexOf(p)}`);
     }
     if (decks.length) {
       const m = own(new THREE.Mesh(mergeGeometries(decks), rockMat)); m.receiveShadow = true; m.castShadow = true; root.add(m);
@@ -1040,6 +1102,7 @@ export class Chasm extends Region {
     this.spores = own(new THREE.Mesh(spriteGeometry(pts, seeds), glowMaterial(1.8)));
     this.spores.frustumCulled = false; this.spores.renderOrder = 20;
     const sh = this.hues[1]; this.spores.material.uniforms.tint.value.set(sh[0] * 0.8, sh[1] * 0.8 + 0.3, sh[2] * 0.8 + 0.2, 0.55); root.add(this.spores);
+    this._weirdBuild(R);
     // dwellers
     for (let k = 0; k < 3 + this.layer; k++) {
       const a = R() * TAU, r = 8 + R() * this.rTop * 0.6;
@@ -1051,9 +1114,57 @@ export class Chasm extends Region {
       this.foes.push(new Foe(g, 'beetle', x, y, this.floorZ(x, y), 'region')); k++;
     }
   }
+  // each layer down is stranger than the last
+  _weirdBuild(R) {
+    const g = this.g, A = g.assets, O = this.O, root = this.root, w = this.weird, TOP = this.TOP;
+    const inner = (pad = 8) => { for (let t = 0; t < 30; t++) { const a = R() * TAU, r = Math.sqrt(R()) * (this.rBot - pad) * this.shapeK(a), x = O.x + Math.cos(a) * r, y = O.y + Math.sin(a) * r, z = this.floorZ(x, y) + 12 + R() * (TOP - 30); if (Math.hypot(x - O.x, y - O.y) < this.RwA(a, z) - pad) return [x, y, z]; } return null; };
+    // layer 2+: crystals hang in the air, turning slowly
+    if (w >= 1) for (let k = 0; k < 18 + 8 * w; k++) {
+      const q = inner(); if (!q) continue; const col = this.hues[k % 3];
+      const o = glowify(A.make('crystal', root, q, rand(0, 360), 1.2 + R() * 2.6), col, 0.45); o.rotation.x = R() * 3; o.rotation.y = R() * 3;
+      this.floaters.push({ o, ph: R() * 9, z0: q[2], amp: 0.8 + R() * 1.4, spin: (R() - 0.5) * 0.6 });
+    }
+    // layer 4+: the walls watch you
+    if (w >= 3) {
+      const white = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.6, 1.5, 1.2), toneMapped: false }), dark = new THREE.MeshBasicMaterial({ color: 0x050208 });
+      const iris = new THREE.MeshBasicMaterial({ color: new THREE.Color(this.hues[1][0] * 1.8, this.hues[1][1] * 1.8, this.hues[1][2] * 1.8), toneMapped: false });
+      const eg = new THREE.SphereGeometry(1, 20, 14), pg = new THREE.SphereGeometry(0.3, 14, 10), ig = new THREE.SphereGeometry(0.5, 14, 10);
+      for (let k = 0; k < 6 + 3 * (w - 3); k++) {
+        const a = R() * TAU, z = 14 + R() * (TOP - 24), rr = this.RwA(a, z) - 0.6, s = 0.9 + R() * 1.6;
+        for (const side of [-1, 1]) {
+          const aa = a + side * (s * 1.4) / rr, e = new THREE.Group(); e.position.set(O.x + Math.cos(aa) * rr, O.y + Math.sin(aa) * rr, z); e.scale.setScalar(s); root.add(e);
+          e.add(own(new THREE.Mesh(eg, white)));
+          const look = new THREE.Group(); look.rotation.order = 'ZYX'; e.add(look);
+          const ir = own(new THREE.Mesh(ig, iris)); ir.position.x = 0.52; look.add(ir); const pu = own(new THREE.Mesh(pg, dark)); pu.position.x = 0.74; look.add(pu);
+          this.eyes.push({ e, look, ph: R() * 20, s });
+        }
+        this.lights.push({ pos: V(O.x + Math.cos(a) * (rr - 3), O.y + Math.sin(a) * (rr - 3), z), col: [1, 0.85, 0.6], k: 14, dist: 10 });
+      }
+    }
+    // layer 5+: lighter gravity; fungi hang from the roof and jellies drift through the dark
+    if (w >= 4) {
+      for (let k = 0; k < 14; k++) { const a = R() * TAU, r = Math.sqrt(R()) * this.rTop * 0.85 * this.shapeK(a), f = glowify(A.make('fungus', root, [O.x + Math.cos(a) * r, O.y + Math.sin(a) * r, this.CEIL + 0.5], rand(0, 360), 4 + R() * 7), this.hues[k % 3], 0.7); f.rotation.x = Math.PI; }
+      for (let k = 0; k < 10 + 3 * (w - 4); k++) {
+        const q = inner(10); if (!q) continue;
+        const o = glowify(A.make('fungus', root, q, rand(0, 360), 2 + R() * 2.5), this.hues[(k + 1) % 3], 1.2);
+        this.floaters.push({ o, ph: R() * 9, z0: q[2], amp: 2.5, spin: 0.15, drift: { cx: q[0], cy: q[1], r: 4 + R() * 8, w: (R() < 0.5 ? -1 : 1) * (0.05 + R() * 0.08) }, jelly: true });
+      }
+    }
+    // layer 6+: colour comes loose, and a vast halo turns in the middle of the dark
+    if (w >= 5) {
+      this.halo = fxMesh(ringGeo(this.rBot * 0.42, this.rBot * 0.45, 96), [this.hues[0][0] * 2, this.hues[0][1] * 2, this.hues[0][2] * 2, 0.8], 0.6, root);
+      this.halo.position.set(O.x, O.y, TOP * 0.55); this.halo.rotation.x = 0.4;
+      this.halo2 = fxMesh(ringGeo(this.rBot * 0.3, this.rBot * 0.315, 96), [this.hues[2][0] * 2, this.hues[2][1] * 2, this.hues[2][2] * 2, 0.8], 0.6, root);
+      this.halo2.position.set(O.x, O.y, TOP * 0.55); this.halo2.rotation.y = 0.5;
+      for (const L of this.lights) L.base = L.col;
+    }
+  }
+  flavor() {
+    return ['Long drops hurt. Vines climb back up.', 'The air glitters here.', 'Stone floats at this depth.', 'Something in the walls is watching.', 'You feel lighter down here.', 'Colour forgets itself this deep.', 'Nothing down here should be possible.'][this.weird] || 'Deeper still.';
+  }
   spawn() { const L = this.ledge, a = Math.atan2(this.O.y - L.y, this.O.x - L.x); return { x: L.x + Math.cos(a) * 1.0, y: L.y + Math.sin(a) * 1.0, z: L.z + 0.05, h: Math.atan2(-Math.cos(a), Math.sin(a)) / RAD }; }
   ambient() { const k = Math.pow(0.86, this.layer - 1); return [0.07 * k + 0.012, 0.058 * k + 0.01, 0.1 * k + 0.016]; }
-  fogColor() { const k = Math.pow(0.82, this.layer - 1), h = this.hues[0]; return [(0.022 + 0.01 * h[0]) * k + 0.004, (0.014 + 0.01 * h[1]) * k + 0.003, (0.04 + 0.012 * h[2]) * k + 0.006]; }
+  fogColor() { const k = Math.pow(0.82, this.layer - 1), h = this.halo ? (this.lights.find((L) => L.base)?.col || this.hues[0]) : this.hues[0]; return [(0.022 + 0.01 * h[0]) * k + 0.004, (0.014 + 0.01 * h[1]) * k + 0.003, (0.04 + 0.012 * h[2]) * k + 0.006]; }
   fogDensity() { return (this.shape === 'crater' ? 0.009 : 0.0105) + 0.0012 * Math.min(this.layer, 10); }
   ground(x, y, z = 1e9) {
     let best = this.floorZ(x, y);
@@ -1115,6 +1226,27 @@ export class Chasm extends Region {
       p.node.scale.set(s * (1 + 0.16 * w), s * (1 + 0.16 * w), s * (1 - 0.22 * w)); p.node.position.z = p.z - s * (1 - 0.22 * w);
     }
     if (this.lakeMesh) this.lakeMesh.material.emissiveIntensity = 1 + 0.25 * Math.sin(this.t * 0.8);
+    const t = this.t;
+    for (const f of this.floaters) {
+      if (!f.amp) continue;
+      f.o.position.z = f.z0 + Math.sin(t * 0.5 + f.ph) * f.amp;
+      f.o.rotation.z += f.spin * dt;
+      if (f.drift) { const a = t * f.drift.w + f.ph; f.o.position.x = f.drift.cx + Math.cos(a) * f.drift.r; f.o.position.y = f.drift.cy + Math.sin(a) * f.drift.r; }
+      if (f.jelly) { f.s0 ??= f.o.scale.x; const q = Math.sin(t * 2.2 + f.ph); f.o.scale.set(f.s0 * (1 - 0.08 * q), f.s0 * (1 - 0.08 * q), f.s0 * (1 + 0.14 * q)); }
+    }
+    if (this.eyes.length) {
+      const pp = this.g.player.pos;
+      for (const E of this.eyes) {
+        const ep = E.e.position, dx = pp.x - ep.x, dy = pp.y - ep.y, dz = pp.z + 1.2 - ep.z;
+        E.look.rotation.set(0, -Math.atan2(dz, Math.hypot(dx, dy)), Math.atan2(dy, dx));
+        const bl = ((t + E.ph) % 7) < 0.16 ? 0.08 : 1; E.e.scale.set(E.s, E.s, E.s * bl);
+      }
+    }
+    if (this.halo) {
+      this.halo.rotation.z = t * 0.05; this.halo2.rotation.z = -t * 0.08; this.halo.rotation.x = 0.4 + 0.2 * Math.sin(t * 0.1);
+      const sh = (t * 0.04) % 1;
+      for (const L of this.lights) if (L.base) { const b = L.base, k = sh * 3, i = Math.floor(k), f = k - i; const c = [b[(i) % 3], b[(i + 1) % 3], b[(i + 2) % 3]], d = [b[(i + 1) % 3], b[(i + 2) % 3], b[(i + 3) % 3]]; L.col = [lerp(c[0], d[0], f), lerp(c[1], d[1], f), lerp(c[2], d[2], f)]; }
+    }
   }
   objective() {
     const how = { spiral: 'descend the glowing caps', grove: 'pick a way down through the fungus grove', pillars: 'cross the stone arches and spiral down the pillars', trail: 'follow the trail cut into the wall' }[this.route];

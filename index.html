@@ -122,7 +122,35 @@ body.inregion.playing #tpout { display: block; }
 @keyframes spin { to { transform: rotate(360deg); } }
 #hurtvig { inset: 0; position: fixed; background: radial-gradient(ellipse at center, transparent 50%, rgba(200,20,40,.55) 100%); opacity: 0; }
 #debug { left: 16px; bottom: 16px; white-space: pre; font: 13px ui-monospace, monospace; background: rgba(0,0,0,.6); padding: 8px; border-radius: 6px; display: none; }
-body.cine #hud > :not(#banner):not(#hurtvig) { opacity: 0; }
+body.cine #hud > :not(#banner):not(#hurtvig):not(#pip-box) { opacity: 0; }
+/* Pip, the frog sidekick: speech bubble and call chip (replaces the old objective line) */
+#objective { display: none !important; }
+#pip-box { left: 50%; bottom: calc(96px + env(safe-area-inset-bottom)); transform: translateX(-50%) translateY(14px) scale(.96); width: min(620px, 78vw); min-height: 64px; padding: 12px 18px 12px 74px;
+  background: var(--cream); color: var(--ink); border: 4px solid var(--ink); border-radius: 22px 22px 22px 8px; box-shadow: 0 6px 0 rgba(26,15,30,.45);
+  font: 600 clamp(16px, 1.75vw, 20px)/1.32 'Alegreya Sans', sans-serif; text-shadow: none; opacity: 0; transition: opacity .18s, transform .18s; pointer-events: none; }
+#pip-box.on { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); pointer-events: auto; cursor: pointer; }
+#pip-box.quip { width: auto; max-width: min(520px, 70vw); min-height: 0; padding: 8px 16px 8px 60px; font-size: clamp(14px, 1.5vw, 17px); bottom: calc(104px + env(safe-area-inset-bottom)); }
+#pip-box .who { position: absolute; left: 12px; bottom: -14px; font: 800 12px Cinzel, serif; letter-spacing: .14em; color: var(--cream); background: #3c9a3a; border: 3px solid var(--ink); border-radius: 9px; padding: 1px 8px; }
+#pip-box.quip .who { display: none; }
+#pip-box .say { min-height: 1.3em; }
+#pip-box .more { position: absolute; right: 12px; bottom: 4px; font: 800 11px 'Alegreya Sans', sans-serif; letter-spacing: .1em; opacity: .55; animation: blink 1s infinite; }
+.frogface { position: absolute; width: 52px; height: 42px; border-radius: 50% 50% 46% 46%; background: radial-gradient(circle at 50% 70%, #d9f39a 0 32%, transparent 33%), radial-gradient(circle at 50% 40%, #6fd65c, #3d9e38); border: 3px solid var(--ink); }
+.frogface::before, .frogface::after { content: ''; position: absolute; top: -12px; width: 20px; height: 20px; border-radius: 50%; border: 3px solid var(--ink); background: radial-gradient(circle at 58% 55%, #120a14 0 30%, #fff 33%); }
+.frogface::before { left: 1px; } .frogface::after { right: 1px; }
+#pip-box .face { left: 12px; top: 18px; }
+#pip-box.quip .face { transform: scale(.72); left: 6px; top: 6px; }
+#pip-box .face { position: absolute; width: 52px; height: 42px; }
+#pipbtn { left: 50%; top: calc(12px + env(safe-area-inset-top)); transform: translateX(-50%); pointer-events: auto; cursor: pointer; display: flex; align-items: center; gap: 8px; padding: 5px 12px 5px 8px;
+  background: rgba(26,15,30,.55); color: var(--cream); border: 3px solid var(--ink); border-radius: 20px; font: 800 14px Cinzel, serif; letter-spacing: .1em; }
+#pipbtn i { position: relative; display: block; flex: none; transform: scale(.48); transform-origin: 50% 60%; margin: 2px -14px -10px -14px; }
+#pipbtn kbd { font: 800 11px 'Alegreya Sans', sans-serif; border: 2px solid var(--cream); border-radius: 5px; padding: 0 5px; opacity: .7; }
+body.touch #pipbtn kbd { display: none; }
+#pipbtn.fresh { background: rgba(255,204,90,.85); color: var(--ink); box-shadow: 0 0 18px rgba(255,210,90,.9); animation: pipfresh 1.1s ease-in-out infinite; }
+#pipbtn.fresh kbd { border-color: var(--ink); }
+@keyframes pipfresh { 50% { transform: translateX(-50%) scale(1.1); } }
+body.cine #pipbtn { display: none; }
+body.touch #pip-box { bottom: auto; top: calc(64px + env(safe-area-inset-top)); width: min(560px, 56vw); }
+body.touch #pip-box.quip { bottom: auto; top: calc(64px + env(safe-area-inset-top)); }
 
 /* screens */
 #screen { position: fixed; inset: 0; z-index: 30; display: none; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 30px; background: radial-gradient(ellipse at center, rgba(20,8,26,.35), rgba(20,8,26,.75)); cursor: pointer; }

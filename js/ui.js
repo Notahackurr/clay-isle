@@ -12,7 +12,7 @@ export class Input {
 
 const KEYMAP = {
   Space: 'jump', ShiftLeft: 'sprint', ShiftRight: 'sprint', ControlLeft: 'roll', ControlRight: 'roll', KeyC: 'roll',
-  Tab: 'lock', KeyQ: 'lock', KeyX: 'down', KeyZ: 'down', KeyE: 'interact', KeyF: 'interact', KeyR: 'shoot', Escape: 'pause', KeyP: 'pause', KeyT: 'tpout',
+  Tab: 'lock', KeyQ: 'lock', KeyX: 'down', KeyZ: 'down', KeyE: 'interact', KeyF: 'interact', KeyR: 'shoot', Escape: 'pause', KeyP: 'pause', KeyT: 'tpout', KeyV: 'pip',
 };
 
 export class Controls {
@@ -266,6 +266,53 @@ export class Audio {
     g.gain.setValueAtTime(0.7, t); g.gain.exponentialRampToValueAtTime(0.01, t + 1.7);
     o.connect(g); g.connect(bp); g.connect(bp2); o.start(t); o.stop(t + 1.8);
   }
+  // Pip's voice: a sing-song syllable synth. Each syllable is a short pitched blip (triangle + soft octave sine) through
+  // a vowel formant, gliding between notes of a bright pentatonic scale; ? and ! lift the tune at the end of a phrase.
+  pipVoice(text, vol = 1) {
+    const n = Math.max(1, Math.round(text.length / 3.1));
+    const est = n * 0.085 + (text.match(/[.,!?;:]/g) || []).length * 0.16;
+    if (!this.ready || this.muted) return est;
+    this.pipStop();
+    const c = this.ctx, out = c.createGain(); out.gain.value = 0.22 * vol * this.vol.sfx; out.connect(this.master);
+    const f1 = c.createBiquadFilter(); f1.type = 'peaking'; f1.Q.value = 3; f1.gain.value = 9; f1.connect(out);
+    this._pip = out;
+    const SC = [0, 2, 4, 7, 9, 12, 14, 16], base = 660;
+    const words = text.split(/(\s+)/); let t = c.currentTime + 0.04, step = 3, h = 0;
+    for (let w = 0; w < words.length; w++) {
+      const word = words[w]; if (!word.trim()) { t += 0.035; continue; }
+      for (let i = 0; i < word.length; i++) h = (h * 31 + word.charCodeAt(i)) >>> 0;
+      const syl = Math.max(1, Math.round(word.replace(/[^a-z0-9]/gi, '').length / 3));
+      const last = /[!?]$/.test(word), end = /[.,;:!?]$/.test(word);
+      for (let k = 0; k < syl; k++) {
+        step = Math.max(0, Math.min(SC.length - 1, step + ((h >> (k * 3)) % 3) - 1));
+        if (last && k === syl - 1) step = Math.min(SC.length - 1, step + 2);
+        const f = base * Math.pow(2, SC[step] / 12), d = 0.07 + ((h >> (k + 5)) & 3) * 0.012;
+        const o = c.createOscillator(), o2 = c.createOscillator(), g = c.createGain();
+        o.type = 'triangle'; o2.type = 'sine';
+        o.frequency.setValueAtTime(f * 0.94, t); o.frequency.exponentialRampToValueAtTime(f * (last && k === syl - 1 ? 1.25 : 1), t + d * 0.6);
+        o2.frequency.setValueAtTime(f * 2, t);
+        const og = c.createGain(); og.gain.value = 0.25; o2.connect(og); og.connect(g);
+        g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(1, t + 0.012); g.gain.exponentialRampToValueAtTime(0.02, t + d);
+        f1.frequency.setValueAtTime([900, 1300, 1900, 2500, 1100][(h >> k) % 5], t);
+        o.connect(g); g.connect(f1); o.start(t); o2.start(t); o.stop(t + d + 0.02); o2.stop(t + d + 0.02);
+        t += d + 0.012;
+      }
+      if (end) t += /[.!?]$/.test(word) ? 0.2 : 0.11;
+    }
+    return t - c.currentTime;
+  }
+  pipStop() { if (this._pip) { try { this._pip.gain.setTargetAtTime(0, this.ctx.currentTime, 0.02); setTimeout(((o) => () => o.disconnect())(this._pip), 120); } catch (e) { /* */ } this._pip = null; } }
+  // Pip's "hey, listen to this" chirp: a quick rising three-note sparkle, then a little reply
+  pipChirp() {
+    if (!this.ready || this.muted) return;
+    const c = this.ctx, out = c.createGain(); out.gain.value = 0.2 * this.vol.sfx; out.connect(this.master);
+    [[880, 0], [1175, 0.07], [1568, 0.14], [1318, 0.32], [1760, 0.4]].forEach(([f, dt]) => {
+      const t = c.currentTime + 0.03 + dt, o = c.createOscillator(), g = c.createGain(); o.type = 'triangle';
+      o.frequency.setValueAtTime(f * 0.9, t); o.frequency.exponentialRampToValueAtTime(f, t + 0.03);
+      g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(1, t + 0.01); g.gain.exponentialRampToValueAtTime(0.01, t + 0.11);
+      o.connect(g); g.connect(out); o.start(t); o.stop(t + 0.13);
+    });
+  }
   setMuted(m) { this.muted = m; if (this.master) this.master.gain.value = m ? 0 : 1; }
   update(dt, music, nightK) {
     if (!this.ready) return;
@@ -363,7 +410,7 @@ export class HUD {
     this.stam.style.opacity = k < 0.995 || p.exhausted ? 1 : 0.35;
     g.survival?.hud(dt);
     // objective / timer / clock
-    this.obj.textContent = g.objective();
+    // the top-of-screen objective line is retired: Pip explains things when called
     const tl = g.activeTimer();
     this.timer.style.display = tl != null ? 'block' : 'none';
     if (tl != null) { this.timer.textContent = Math.max(0, tl).toFixed(1); this.timer.classList.toggle('hurry', tl < 5); }

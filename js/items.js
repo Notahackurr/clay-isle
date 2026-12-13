@@ -98,7 +98,7 @@ export class Items {
   }
   addGems(n, quiet = false) {
     this.s.gems += n; this.save(); this._hud();
-    if (!quiet) this.g.banner('', `+${n} crystal gem${n > 1 ? 's' : ''}`, 1.2, true);
+    if (!quiet) this.g.survival?.toast(`+${n} crystal gem${n > 1 ? 's' : ''}`, [0.75, 0.95, 1]);
     this.g.audio.play('heart', 0.35, 1.6 + Math.random() * 0.3);
     this.gemPop = 1;
   }
@@ -142,7 +142,7 @@ export class Items {
     if (own.length < 2) return;
     const i = own.indexOf(this.s.equip[slot]);
     this.s.equip[slot] = own[(i + 1) % own.length]; this.save();
-    this.g.banner('', ITEMS[this.s.equip[slot]].name, 1.0, true);
+    this.g.survival?.toast(ITEMS[this.s.equip[slot]].name, [1, 0.9, 0.6]);
   }
   step(dir) { const i = SLOTS.indexOf(this.slot); let j = (i + dir + 3) % 3; if (SLOTS[j] === 'tool' && !this.has('shovel')) j = (j + dir + 3) % 3; this.slot = SLOTS[j]; this.g.player.refreshWeapons(); this._hud(); }
 

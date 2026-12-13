@@ -4,6 +4,7 @@ import { C, CLOCK, clamp, damp, lerp, wrapDeg, height, setGrid, rand, mergeGrid,
 import { Ocean } from './ocean.js';
 import { Items } from './items.js';
 import { Survival } from './survival.js';
+import { Sidekick } from './sidekick.js';
 import { Maze, Chasm } from './regions.js';
 import { Foe } from './foes.js';
 import { patchChunks, setWeaveTexture, Post, Atmosphere } from './look.js';
@@ -178,6 +179,7 @@ export class Game {
     this.survival = new Survival(this);
     this.player = new Player(this);
     this.player.applyCosmetics();
+    this.pip = new Sidekick(this);
     this.camrig = new CameraRig(this);
     this.controls = new Controls(this, canvas);
     this.trials = [new BoltTrial(this), new GustTrial(this), new EchoTrial(this), new MobPit(this)];
@@ -239,7 +241,8 @@ export class Game {
     p.teleport(s.x, s.y - 2, 180);
     this.camrig.yaw = 180; this.camrig.pos = V(p.pos.x, p.pos.y + 8, p.pos.z + 4);
     this.audio.play('ok', 0.7);
-    this.banner('Shipwreck Beach', 'Five relics. Follow the trails.', 3.5);
+    this.banner('Shipwreck Beach', '', 3.5);
+    this.pip._introT = 1.2;
     if (this.touch) { const el = document.documentElement; (el.requestFullscreen || el.webkitRequestFullscreen)?.call(el)?.catch?.(() => {}); }
   }
   pause(on) {
@@ -275,6 +278,7 @@ export class Game {
     else if (this.mode === 'play' && inp.pressed.has('tpout')) { if (this.region) this.teleportOut(); else if (!this.controls.keys.has('KeyT')) this.survival.openBag(); }
     else if (this.mode === 'play' && inp.pressed.has('bag')) this.survival.openBag();
     else if (this.mode === 'play' && inp.pressed.has('eat')) this.survival.quickEat();
+    else if ((this.mode === 'play' || this.mode === 'cine') && (inp.pressed.has('pip') || (this.mode === 'play' && inp.pressed.has('up')))) this.pip.call();
     let gdt = dt;
     if (this.hitstopT > 0) { this.hitstopT -= dt; gdt = dt * 0.08; }
     if (this.mode === 'shop') { this.items.shopInput(inp); this.camrig.update(dt, new Input()); }
@@ -311,6 +315,7 @@ export class Game {
     this.ocean.update(gdt);
     this.fx.update(gdt);
     this._xferUpdate(dt);
+    if (this.pip && this.mode !== 'pause') this.pip.update(dt);
     this.atmo.update(this.mode !== 'pause' ? dt : 0);
     this.audio.update(dt, this._music(), this.atmo.nightK); this.audio.setDream?.(this.survival.tripK);
     this.hud.update(dt);
@@ -642,7 +647,13 @@ export class Game {
   }
 
   // ================================================================ events
-  banner(t, s = '', dur = 2.5, small = false) { this.hud?.banner(t, s, dur, small); }
+  // big title cards stay on screen; every line of explanation is spoken by Pip instead
+  banner(t, s = '', dur = 2.5, small = false) {
+    if (!this.pip || this.mode === 'title') { this.hud?.banner(t, s, dur, small); return; }
+    if (s) this.pip.quip(s);
+    if (t && !small) this.hud?.banner(t, '', dur, false);
+    else if (!s) this.hud?.banner('', '', 0.1, true);
+  }
   hitstop(t) { this.hitstopT = Math.max(this.hitstopT, t); }
   onMeleeConnect(pos, t) {
     const big = t.big || t === this.boss || this.player.state === 'spin';
